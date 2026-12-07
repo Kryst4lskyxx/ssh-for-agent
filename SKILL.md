@@ -1,6 +1,9 @@
 ---
 name: ssh-for-agent
 description: Inspect enrolled Linux hosts over SSH and request human-approved changes. Use for scoped file reads, service status, logs, disk usage, and exact remote commands through the safe-ssh executor.
+license: Apache-2.0
+metadata:
+  version: "0.0.1"
 ---
 
 Run the bundled [safe-ssh client](scripts/safe-ssh) under the agent account with the operator-provided `SSH_FOR_AGENT_SOCKET`. In the examples below, replace `safe-ssh` with `uv run --no-project --script "<directory containing this SKILL.md>/scripts/safe-ssh"`, or use an existing `safe-ssh` installation. Use the enrolled target name. When given a new SSH alias or key path, pass that reference to the human for [target enrollment](docs/operator.md).
