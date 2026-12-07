@@ -8,7 +8,13 @@ Keep the operator's installation, SSH identities, SSH agent sockets, terminal, h
 
 From the agent account, install the reviewed commit into the project that will use the skill. Follow the checkout and `npx skills add` commands in the [installation guide](../README.md#install-the-agent-skill).
 
-Select the coding agent at the prompt. Add `-g` for installation across projects. The installer includes the client, its JSON Schema, and the skill instructions. Run the bundled client with `uv run --no-project --script /path/to/installed/ssh-for-agent/scripts/safe-ssh` followed by its arguments. With Python 3.10+ and `jsonschema>=4.18,<5` already installed, `python3 /path/to/installed/ssh-for-agent/scripts/safe-ssh` also works.
+Select the coding agent at the prompt. Add `-g` for installation across projects. The agent invokes `scripts/run-safe-ssh` inside the installed skill. It reuses a compatible Python environment or uv. On x86-64 and ARM64 macOS and Linux, it can also download a pinned uv archive over HTTPS, check its SHA-256 digest, and cache the runtime under the current account. A cold bootstrap requires network access. [uv releases](https://github.com/astral-sh/uv/releases)
+
+## Fixed reads with an existing SSH login
+
+On a machine without an executor, the client uses the caller's declarative OpenSSH aliases and host keys in `~/.ssh/known_hosts`. A direct destination takes the path to a private identity owned by that account. For an alias with no matching identity file, an existing SSH agent can provide the login key. The same four fixed operations, argument checks, host-key verification, timeouts, and output limits apply. The caller's remote filesystem and service permissions govern reads. Read receipts are held in a private per-UID directory under the OS temporary directory, subject to OS cleanup.
+
+Requests to an explicitly configured socket or a provisioned on-demand executor use that route exclusively. A stopped or inaccessible configured service returns an error. Changes require the isolated setup below. The client never enables a system service as part of first use.
 
 ## Install the operator executor
 

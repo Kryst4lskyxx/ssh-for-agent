@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from jsonschema.exceptions import ValidationError
 
-from .enrollment import Target, clean_path, private_dir
+from .enrollment import UNIT, Target, clean_path, private_dir
 from .protocol import NAME, READS, REQUEST_ID, CommandFailed, Problem, result, valid, valid_target
 
 APPROVAL_SECONDS = 300
@@ -38,10 +38,10 @@ def check_args(target, operation, args):
             raise Problem("invalid_arguments")
     if operation == "read_file":
         path = args["path"]
-        if not clean_path(path) or not any(path.startswith(root + "/") for root in target.roots):
+        if not clean_path(path) or (target is not None and not any(path.startswith(root + "/") for root in target.roots)):
             raise Problem("outside_read_scope")
     elif "unit" in args:
-        if args["unit"] not in target.services:
+        if not valid(UNIT, args["unit"]) or (target is not None and args["unit"] not in target.services):
             raise Problem("outside_service_scope")
     elif operation == "run_command":
         command = args["command"]
@@ -50,10 +50,11 @@ def check_args(target, operation, args):
 
 
 class Executor:
-    def __init__(self, state, transport, chat_access=None):
+    def __init__(self, state, transport, chat_access=None, *, account_reads_only=False):
         self.state = private_dir(state)
         self.transport = transport
         self.chat_access = chat_access
+        self.account_reads_only = account_reads_only
         with self.database() as db:
             db.execute("CREATE TABLE IF NOT EXISTS targets(name TEXT PRIMARY KEY, profile TEXT NOT NULL)")
             db.execute("""CREATE TABLE IF NOT EXISTS requests(
@@ -123,6 +124,11 @@ class Executor:
             if (not required <= req.keys() <= required | {"identity", "port"} or req["kind"] != "request"
                     or not valid_target(req["target"]) or not valid(NAME, req["operation"])):
                 raise Problem("invalid_request")
+            if self.account_reads_only:
+                if req["operation"] not in READS:
+                    raise Problem("approval_executor_required")
+                # The caller's SSH account supplies the file and service permissions.
+                check_args(None, req["operation"], req["args"])
             target = None
             if self.chat_access is not None:
                 with self.database() as db:
@@ -151,7 +157,8 @@ class Executor:
                     if "identity" in req or "port" in req:
                         raise Problem("enrolled_target_override")
                     target = self.target(db, req["target"])
-                check_args(target, req["operation"], req["args"])
+                if not self.account_reads_only:
+                    check_args(target, req["operation"], req["args"])
                 now = int(time.time())
                 db.execute("DELETE FROM requests WHERE created < ?", (now - HISTORY_SECONDS,))
                 if db.execute("SELECT count(*) FROM requests").fetchone()[0] >= MAX_REQUESTS:

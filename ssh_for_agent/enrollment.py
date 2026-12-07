@@ -134,16 +134,19 @@ def resolve_target(opts, *, identity_dir=None, known_hosts=None):
             host = host[1:-1]
         port = opts.port if opts.port is not None else 22
         candidates = [opts.identity]
+    if opts.alias and host == opts.alias and not valid(HOST, host):
+        raise Problem("ssh_alias_not_configured")
     if not valid(HOST, host) or not valid(LOGIN, user) or not 1 <= port <= 65535:
         raise Problem("invalid_destination")
     identities = []
     for candidate in candidates:
         path = Path(candidate).expanduser()
-        if identity_dir is not None:
+        if known_hosts is not None:
             if not clean_path(str(path)) or any(c in str(path) for c in ("%", "$")):
                 raise Problem("invalid_identity_path")
             path = path.resolve()
-            if not path.is_relative_to(identity_dir) or any(c in str(path) for c in ("%", "$")):
+            if ((identity_dir is not None and not path.is_relative_to(identity_dir))
+                    or any(c in str(path) for c in ("%", "$"))):
                 raise Problem("identity_outside_allowed_directory")
         else:
             path = path.resolve()
@@ -154,7 +157,8 @@ def resolve_target(opts, *, identity_dir=None, known_hosts=None):
         if info.st_uid != os.getuid() or info.st_mode & 0o077 or not stat.S_ISREG(info.st_mode):
             raise Problem("identity_must_be_private")
         identities.append(str(path))
-    if not identities:
+    account_agent = known_hosts is not None and identity_dir is None and opts.alias and os.environ.get("SSH_AUTH_SOCK")
+    if not identities and not account_agent:
         raise Problem("missing_identity")
     if not all(clean_path(root) for root in opts.root) or not all(valid(UNIT, u) for u in opts.service):
         raise Problem("invalid_read_scope")
@@ -203,7 +207,7 @@ def trusted_host_key(host, port, known_hosts, *, pinned=None):
 @dataclass
 class ChatAccess:
     known_hosts: Path
-    identity_dir: Path
+    identity_dir: Path | None
     roots: list[str]
     services: list[str]
 

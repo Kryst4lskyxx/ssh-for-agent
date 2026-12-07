@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ssh-for-agent"
-version = "0.0.3"
+version = "0.0.4"
 description = "Scoped SSH inspections and human-approved changes for agents"
 license = "Apache-2.0"
 license-files = ["LICENSE"]

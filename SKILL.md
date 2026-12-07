@@ -3,19 +3,21 @@ name: ssh-for-agent
 description: Inspect Linux hosts by SSH alias or by user@host and identity path, and request human-approved changes. Use for scoped file reads, service status, logs, disk usage, and exact remote commands through the safe-ssh executor.
 license: Apache-2.0
 metadata:
-  version: "0.0.3"
+  version: "0.0.4"
 ---
 
-When the user supplies an SSH alias, pass it directly as the target. For `user@host`, also pass the supplied path as `--identity` and any nonstandard port as `--port`. Pass a literal `~/.ssh/…` path as one argv element so it expands under the operator account. Keep key contents out of chat. The on-demand client finds the per-user service automatically. A configured `SSH_FOR_AGENT_SOCKET` selects the legacy enrolled-target broker.
+When the user supplies an OpenSSH alias, pass it directly as the target. For `user@host`, pass the supplied key path as `--identity` and any nonstandard port as `--port`. Pass a literal `~/.ssh/…` as one argv element. The account making the SSH connection expands it. Keep key contents out of chat.
 
-Use the bundled [safe-ssh client](scripts/safe-ssh). In the examples, `safe-ssh` means the installed executable or `uv run --no-project --script "<directory containing this SKILL.md>/scripts/safe-ssh"`. Examples of the direct connection forms:
+Invoke the bundled [launcher](scripts/run-safe-ssh) directly by its path relative to this SKILL.md. It prepares the client runtime automatically. In these examples, substitute the launcher's full path for `safe-ssh`.
 
 ```sh
 safe-ssh request stage disk_usage '{}'
 safe-ssh request ops@web.example.net read_file '{"path":"/var/log/app/current.log","max_bytes":2048}' --identity '~/.ssh/web_ops'
 ```
 
-If the client returns `on_demand_service_not_installed`, point the human to the [one-time machine setup](docs/operator.md#enable-on-demand-access-once). For `host_key_not_trusted` or `host_key_revoked`, report the host identity error. For pending writes, give the human the exact target, change and request ID. Only the operator's separate terminal can authorize execution.
+The client uses a configured executor first. On an unprovisioned machine it runs the four fixed reads with the current account's SSH access. Use only targets, files, and services within the user's task. Fixed reads use the login's existing permissions. For `ssh_alias_not_configured`, obtain the actual OpenSSH alias or the destination and key path. For host trust errors, surface the error. Keep host verification enabled.
+
+For `approval_executor_required`, report that the change was blocked before SSH. A configured isolated executor is required for all writes and free-form commands. For `approval_required`, present the exact target, change, and request ID for the operator's separate terminal. [Operator setup](docs/operator.md#enable-on-demand-access-once)
 
 | Operation | Example invocation |
 | --- | --- |

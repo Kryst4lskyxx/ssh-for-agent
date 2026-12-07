@@ -7,7 +7,7 @@ Use numeric `MAJOR.MINOR.PATCH` versions and publish a matching `vMAJOR.MINOR.PA
 1. Pick the release version. From the repository root, set `version` to the number without the `v` prefix and run the version helper.
 
    ```sh
-   version=0.0.3
+   version=0.0.4
    python3 scripts/bump-version.py "$version"
    ```
 

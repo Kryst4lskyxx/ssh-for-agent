@@ -13,4 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ssh_for_agent.client import main
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--runtime-path"]:
+        print(sys.executable)
+        sys.exit(0)
     sys.exit(main())

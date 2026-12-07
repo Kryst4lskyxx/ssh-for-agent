@@ -19,9 +19,11 @@ ssh_skill_source=$(mktemp -d) &&
   npx skills add "$ssh_skill_source" --skill ssh-for-agent --copy
 ```
 
-Select your agent when prompted, or append `-a codex -y` for a non-interactive Codex installation. Add `-g` to install across projects. For a one-command install by release tag, use `npx skills add https://github.com/Kryst4lskyxx/ssh-for-agent/tree/v0.0.3`. The skill includes its client launcher and [result schema](ssh_for_agent/result.schema.json). [Skills CLI installation options](https://github.com/vercel-labs/skills#install-a-skill)
+Select your agent when prompted, or append `-a codex -y` for a non-interactive Codex installation. Add `-g` to install across projects. For a one-command install by release tag, use `npx skills add https://github.com/Kryst4lskyxx/ssh-for-agent/tree/v0.0.4`. The skill includes its client launcher and [result schema](ssh_for_agent/result.schema.json). [Skills CLI installation options](https://github.com/vercel-labs/skills#install-a-skill)
 
-The bundled client uses [uv](https://docs.astral.sh/uv/) to run Python 3.10+ and cache its dependency on first use. An existing Python 3.10+ environment with `jsonschema` 4.18–4.x can also run the launcher directly. After one-time machine setup, give the agent an SSH alias or a destination and key path in chat. The OS launches the credential-isolated executor per request. [Operator setup](docs/operator.md)
+Give the agent an existing SSH alias or a destination and key path. On macOS and Linux, the launcher prepares its Python dependencies automatically. With no managed executor installed, fixed file, service, journal, and disk reads use the current account's SSH credentials and its already-trusted hosts. The remote login's permissions determine what it can read.
+
+For operator-defined scopes and human-approved writes, use the isolated executor. It takes precedence over the current account's SSH access. A user who owns a general-purpose key can also use it outside this skill. Run the agent under a separate account when write approval must be enforced across the agent's whole shell. [Operator setup](docs/operator.md)
 
 For example, ask **“Check disk space on my SSH alias `stage`”** or **“Read `/var/log/app/current.log` on `ops@web.example.net` using `~/.ssh/web_ops`.”** For a change, the agent gives you a request ID. Review and approve the exact operation in your operator terminal.
 

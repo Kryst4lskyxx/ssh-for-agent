@@ -55,7 +55,8 @@ def run_ssh(profile, remote, payload, limit):
         known.write(("enrolled " + profile.host_key + "\n").encode())
         known.flush()
         argv = ["/usr/bin/ssh", "-F", "/dev/null", "-T", "-a", "-x",
-                "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "IdentityFile=none",
+                "-o", "BatchMode=yes", "-o", "IdentitiesOnly=" + ("yes" if profile.identities else "no"),
+                "-o", "IdentityFile=none",
                 "-o", "StrictHostKeyChecking=yes",
                 "-o", "HostKeyAlias=enrolled", "-o", "UserKnownHostsFile=" + known.name,
                 "-o", "GlobalKnownHostsFile=/dev/null", "-o", "UpdateHostKeys=no", "-o", "CheckHostIP=no",
@@ -73,10 +74,26 @@ def verify_target(profile):
         raise Problem("enrollment_verification_failed")
 
 
+def ssh_read(profile, request):
+    op = request["operation"]
+    if op not in READS:
+        raise Problem("invalid_read_operation")
+    out, _, code = run_ssh(profile, READ_COMMAND, encode({"operation": op, "args": request["args"]}), 128 * 1024)
+    if code == 255 or code < 0:
+        raise Problem("ssh_disconnected")
+    if code in {69, 126, 127} or (code == 66 and op in {"recent_logs", "service_status"}):
+        raise Problem("unsupported_operation")
+    if code:
+        raise Problem("file_not_found" if op == "read_file" and code == 66 else "inspection_failed")
+    if out[1]:
+        raise Problem("invalid_remote_reply")
+    return json.loads(out[0])
+
+
 def ssh_execute(profile, request):
     op, args = request["operation"], request["args"]
     if op in READS:
-        remote, payload, limit = READ_COMMAND, encode({"operation": op, "args": args}), 128 * 1024
+        return ssh_read(profile, request)
     elif op == "restart_service":
         remote = ("test -d /run/systemd/system && test -x /usr/bin/systemctl || exit 69; "
                   "exec /usr/bin/systemctl --no-ask-password restart -- " + shlex.quote(args["unit"]))
@@ -90,14 +107,6 @@ def ssh_execute(profile, request):
         raise Problem("ssh_disconnected")
     if code == 69 and op != "run_command":
         raise Problem("unsupported_operation")
-    if (code in {126, 127} and op in READS) or (code == 66 and op in {"recent_logs", "service_status"}):
-        raise Problem("unsupported_operation")
-    if op in READS:
-        if code:
-            raise Problem("file_not_found" if op == "read_file" and code == 66 else "inspection_failed")
-        if out[1]:
-            raise Problem("invalid_remote_reply")
-        return json.loads(out[0])
     diagnostics = {"stdout": out[0].decode("utf-8", "replace"), "stderr": err[0].decode("utf-8", "replace"),
                    "truncated": out[1] or err[1], "exit_code": code}
     if code:

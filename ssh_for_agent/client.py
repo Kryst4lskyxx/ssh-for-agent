@@ -1,6 +1,7 @@
 import json
 import os
 import socket
+import sqlite3
 import sys
 from uuid import uuid4
 
@@ -38,7 +39,15 @@ def invoke(argv):
         frame = encode(req)
         if len(frame) > REQUEST_LIMIT:
             raise Problem("request_too_large")
-        path = os.environ.get("SSH_FOR_AGENT_SOCKET") or service_socket(os.getuid())
+        path = os.environ.get("SSH_FOR_AGENT_SOCKET")
+        if not path:
+            try:
+                path = service_socket(os.getuid())
+            except Problem as exc:
+                if str(exc) != "on_demand_service_not_installed":
+                    raise
+                from .account_reads import handle
+                return handle(req)
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             sock.settimeout(45)
             sock.connect(path)
@@ -54,13 +63,15 @@ def invoke(argv):
         if connected:
             return result(req, "outcome_unknown", "query_status", "client_interrupted")
         return result(req, "failed", "stop", "client_interrupted")
-    except (OSError, ValueError, ValidationError, RecursionError) as exc:
+    except (OSError, sqlite3.Error, ValueError, ValidationError, RecursionError) as exc:
         if connected:
             return result(req, "outcome_unknown", "query_status", "executor_reply_lost")
         if isinstance(exc, Problem):
             code = str(exc)
         elif isinstance(exc, OSError):
             code = "executor_unavailable"
+        elif isinstance(exc, sqlite3.Error):
+            code = "read_history_unavailable"
         else:
             code = "invalid_request"
         return result(req, "failed", "stop", code)

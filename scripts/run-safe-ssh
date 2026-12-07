@@ -1,0 +1,60 @@
+#!/bin/sh
+# Start the bundled Python client. Bootstrap only in this account's cache.
+set -eu
+umask 077
+client=$(dirname "$0")/safe-ssh
+
+if command -v python3 >/dev/null 2>&1 &&
+   python3 -I -c 'import sys; from importlib.metadata import version; from jsonschema import Draft202012Validator; sys.exit(not (sys.version_info >= (3, 10) and (4, 18) <= tuple(map(int, version("jsonschema").split(".")[:2])) < (5, 0)))' >/dev/null 2>&1; then
+    exec python3 -I "$client" "$@"
+fi
+
+prepare_uv() {
+    version=0.13.13
+    case "$(uname -s)-$(uname -m)" in
+        Darwin-arm64) platform=aarch64-apple-darwin; digest=9e859ab62a9ad9a37ad8f33bb6982fd1529f1d6cd166355b77eb30fec703a5e5 ;;
+        Darwin-x86_64) platform=x86_64-apple-darwin; digest=3d03adbdd9f943190a6cc21042396d084f5389a2f2fdeea947616ed8f39d90f5 ;;
+        Linux-aarch64) platform=aarch64-unknown-linux-musl; digest=f6eab0649a3544e687ef5ecacac27130054fbbb53251f9bc97302bd10cd95fbe ;;
+        Linux-x86_64) platform=x86_64-unknown-linux-musl; digest=926d1122d4033fc7ff0d710d65430d98fdb2fad1fd527ee7fb78ad244910a271 ;;
+        *) return 1 ;;
+    esac
+    cache=${XDG_CACHE_HOME:-"$HOME/.cache"}/ssh-for-agent/uv-$version-$platform
+    mkdir -p "$cache" || return 1
+    if [ ! -x "$cache/uv" ]; then
+        tmp=$(mktemp -d "$cache/download.XXXXXXXX") || return 1
+        trap 'rm -rf "$tmp"' EXIT
+        archive="uv-$platform.tar.gz"
+        url="https://github.com/astral-sh/uv/releases/download/$version/$archive"
+        curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 10 --max-time 180 -o "$tmp/archive" "$url" || return 1
+        if command -v sha256sum >/dev/null 2>&1; then
+            checksum=$(sha256sum "$tmp/archive") || return 1
+        else
+            checksum=$(shasum -a 256 "$tmp/archive") || return 1
+        fi
+        [ "${checksum%% *}" = "$digest" ] || return 1
+        tar -xzOf "$tmp/archive" "uv-$platform/uv" > "$tmp/uv" || return 1
+        chmod 700 "$tmp/uv" && mv -f "$tmp/uv" "$cache/uv" || return 1
+    fi
+    printf '%s\n' "$cache/uv"
+}
+
+if uv=$(command -v uv) || uv=$(prepare_uv); then
+    if runtime=$("$uv" run --no-project --script "$client" --runtime-path); then
+        exec "$runtime" -I "$client" "$@"
+    fi
+fi
+
+# Bootstrapping failed before any request was sent. Preserve an explicit request ID.
+id=
+previous=
+for arg do
+    case "$previous" in --id|status) id=$arg ;; esac
+    previous=$arg
+done
+case "$id" in *[!0-9a-f]*) id= ;; esac
+if [ "${#id}" -ne 32 ]; then
+    id=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+fi
+printf '{"schema_version":1,"request_id":"%s","target":null,"operation":null,"status":"failed","next_action":"stop","error":{"code":"client_runtime_unavailable"}}\n' "$id"
+exit 1
