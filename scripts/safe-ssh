@@ -1,0 +1,16 @@
+#!/usr/bin/env -S uv run --no-project --script
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["jsonschema>=4.18,<5"]
+# ///
+"""Run the client from an installed agent skill."""
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from ssh_for_agent.client import main
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -4,24 +4,24 @@ Use a macOS or Linux operator account and a separate, unprivileged local OS acco
 
 Keep the operator's installation, SSH identities, SSH agent sockets, terminal, home directory, state, and any alternative credentials for these hosts outside the agent account's control. Account separation assumes the agent cannot elevate to the operator, edit their startup files, access a privileged container daemon, or reach an authenticated SSH control socket. Choose remote credentials with permissions appropriate to the work.
 
-## Install
+## Install the agent skill
 
-From a trusted release checkout, install with Python 3.10+ and OpenSSH available at `/usr/bin/ssh` and `/usr/bin/ssh-keygen`. For example, run the following under each local account to install its own copy. Keep the operator's environment and checkout protected from writes by the agent.
+From the agent account, run this in the project that will use the skill.
+
+```sh
+npx skills add Kryst4lskyxx/ssh-for-agent
+```
+
+Select the coding agent at the prompt. Add `-g` for installation across projects. The installer includes the client, its JSON Schema, and the skill instructions. Run the bundled client with `uv run --no-project --script /path/to/installed/ssh-for-agent/scripts/safe-ssh` followed by its arguments. With Python 3.10+ and `jsonschema>=4.18,<5` already installed, `python3 /path/to/installed/ssh-for-agent/scripts/safe-ssh` also works.
+
+## Install the operator executor
+
+In the **operator account**, use a trusted checkout protected from writes by the agent. Install with Python 3.10+ and OpenSSH available at `/usr/bin/ssh` and `/usr/bin/ssh-keygen`.
 
 ```sh
 python3 -m venv ~/.venvs/ssh-for-agent
 ~/.venvs/ssh-for-agent/bin/pip install .
 export PATH="$HOME/.venvs/ssh-for-agent/bin:$PATH"
-```
-
-Expose this repository's `SKILL.md`, `docs/operator.md`, and `ssh_for_agent/result.schema.json` together in the agent's skill search path, preserving the relative paths under a directory named `ssh-for-agent`. The command-line package installs the executables and runtime schema. For Codex, one example from the checkout under the agent account is
-
-```sh
-skill_dir="$HOME/.codex/skills/ssh-for-agent"
-mkdir -p "$skill_dir/docs" "$skill_dir/ssh_for_agent"
-cp SKILL.md "$skill_dir/"
-cp docs/operator.md "$skill_dir/docs/"
-cp ssh_for_agent/result.schema.json "$skill_dir/ssh_for_agent/"
 ```
 
 ## Enroll a target
@@ -54,7 +54,7 @@ mkdir -m 0755 "$socket_dir"
 safe-ssh-operator serve --agent-user sshagent --socket "$socket_dir/agent.sock"
 ```
 
-Give the agent the absolute socket path and enrolled target names. Under the agent account, set `SSH_FOR_AGENT_SOCKET` to that path. Run `safe-ssh request stage disk_usage '{}'` to confirm connectivity. The broker listens locally and checks the connecting UID. Leave it running for requests and status queries.
+Give the agent the absolute socket path and enrolled target names. Under the agent account, set `SSH_FOR_AGENT_SOCKET` to that path. Use the installed client to confirm connectivity. For a project-local Codex install, run `uv run --no-project --script .agents/skills/ssh-for-agent/scripts/safe-ssh request stage disk_usage '{}'` from the project root. The broker listens locally and checks the connecting UID. Leave it running for requests and status queries.
 
 For a change, open a separate terminal as the operator and run `safe-ssh-operator decide REQUEST_ID`. Check the resolved host, account, port, pinned key fingerprint, operation, and full arguments displayed on the controlling terminal. Type the indicated approval or denial, including the ID. The decision expires after five minutes. Approval immediately dispatches the reviewed request, and the executor saves the result for the agent to retrieve. The pending record and immutable enrollment bind the approval to what you reviewed.
 
