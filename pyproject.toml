@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ssh-for-agent"
+version = "0.1.0"
+description = "Scoped SSH inspections and human-approved changes for agents"
+requires-python = ">=3.10"
+dependencies = ["jsonschema>=4.18,<5"]
+
+[project.scripts]
+safe-ssh = "ssh_for_agent.client:main"
+safe-ssh-operator = "ssh_for_agent.operator:main"
+
+[tool.setuptools]
+packages = ["ssh_for_agent"]
+
+[tool.setuptools.package-data]
+ssh_for_agent = ["result.schema.json"]
+
+[tool.mypy]
+check_untyped_defs = true

@@ -1,0 +1,9 @@
+*
+!ssh_for_agent
+!ssh_for_agent/*.py
+!ssh_for_agent/*.json
+!tests
+!tests/integration
+!tests/integration/Dockerfile
+!tests/integration/run.py
+**/__pycache__

@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SSH operation result v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "request_id", "target", "operation", "status", "next_action"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "request_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+    "target": {"type": ["string", "null"]},
+    "operation": {"type": ["string", "null"]},
+    "status": {"enum": ["succeeded", "approval_required", "denied", "expired", "failed", "outcome_unknown"]},
+    "next_action": {"enum": ["done", "await_human", "stop", "query_status", "retry_read", "inspect_before_retry"]},
+    "data": {"type": "object"},
+    "error": {
+      "type": "object", "required": ["code"], "additionalProperties": false,
+      "properties": {
+        "code": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+        "diagnostics": {
+          "type": "object", "required": ["exit_code", "stdout", "stderr", "truncated"], "additionalProperties": false,
+          "properties": {
+            "exit_code": {"type": "integer", "minimum": 1, "maximum": 254},
+            "stdout": {"type": "string"}, "stderr": {"type": "string"}, "truncated": {"type": "boolean"}
+          }
+        }
+      }
+    },
+    "expires_at": {"type": "integer", "description": "Unix time in seconds"}
+  },
+  "oneOf": [
+    {
+      "properties": {"status": {"const": "succeeded"}, "next_action": {"const": "done"}},
+      "required": ["data"],
+      "oneOf": [
+        {"properties": {"operation": {"enum": ["read_file", "recent_logs"]}, "data": {"$ref": "#/$defs/text"}}},
+        {"properties": {"operation": {"const": "service_status"}, "data": {"$ref": "#/$defs/service"}}},
+        {"properties": {"operation": {"const": "disk_usage"}, "data": {"$ref": "#/$defs/disk"}}},
+        {"properties": {"operation": {"enum": ["restart_service", "run_command"]}, "data": {"$ref": "#/$defs/command"}}}
+      ]
+    },
+    {"properties": {"status": {"const": "approval_required"}, "next_action": {"const": "await_human"}}, "required": ["expires_at"]},
+    {"properties": {"status": {"enum": ["denied", "expired"]}, "next_action": {"const": "stop"}}, "required": ["error"]},
+    {"properties": {"status": {"const": "failed"}, "next_action": {"enum": ["stop", "query_status", "retry_read", "inspect_before_retry"]}}, "required": ["error"]},
+    {"properties": {"status": {"const": "outcome_unknown"}, "next_action": {"enum": ["query_status", "retry_read", "inspect_before_retry"]}}, "required": ["error"]}
+  ],
+  "allOf": [
+    {"if": {"required": ["data"]}, "then": {"properties": {"status": {"const": "succeeded"}}}},
+    {"if": {"required": ["error"]}, "then": {"properties": {"status": {"enum": ["denied", "expired", "failed", "outcome_unknown"]}}}},
+    {"if": {"required": ["expires_at"]}, "then": {"properties": {"status": {"const": "approval_required"}}}}
+  ],
+  "$defs": {
+    "text": {
+      "type": "object", "additionalProperties": false, "required": ["text", "truncated"],
+      "properties": {"text": {"type": "string"}, "truncated": {"type": "boolean"}}
+    },
+    "service": {
+      "type": "object", "additionalProperties": false, "required": ["load_state", "active_state"],
+      "properties": {"load_state": {"type": "string"}, "active_state": {"type": "string"}}
+    },
+    "disk": {
+      "type": "object", "additionalProperties": false, "required": ["total_bytes", "available_bytes"],
+      "properties": {"total_bytes": {"type": "integer", "minimum": 0}, "available_bytes": {"type": "integer", "minimum": 0}}
+    },
+    "command": {
+      "type": "object", "additionalProperties": false, "required": ["stdout", "stderr", "truncated", "exit_code"],
+      "properties": {"stdout": {"type": "string"}, "stderr": {"type": "string"}, "truncated": {"type": "boolean"}, "exit_code": {"const": 0}}
+    }
+  }
+}

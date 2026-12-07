@@ -1,0 +1,84 @@
+import tempfile
+import unittest
+from pathlib import Path
+from uuid import uuid4
+
+from ssh_for_agent.executor import Executor
+from ssh_for_agent.enrollment import Target
+
+
+class ApprovalFlow(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name).resolve()
+        self.calls = []
+
+        def transport(profile, request):
+            self.calls.append((profile, request))
+            return {"stdout": "ok", "stderr": "", "truncated": False, "exit_code": 0}
+
+        self.executor = Executor(self.state, transport)
+        self.target = Target("web", "web.example", "ops", 22, ["/keys/ops"], "ssh-ed25519 test",
+                             ["/var/log/app"], ["app.service"])
+        self.executor.enroll(self.target)
+        self.req = {"kind": "request", "id": uuid4().hex, "target": "web",
+                    "operation": "run_command", "args": {"command": "echo ok"}}
+
+    def test_change_waits_for_review_and_consumes_one_approval(self):
+        reply = self.executor.handle(self.req)
+        self.assertEqual(reply["status"], "approval_required")
+        self.assertEqual(self.calls, [])
+        details = self.executor.review(self.req["id"])
+        self.assertEqual(details["args"], {"command": "echo ok"})
+        self.assertEqual(details["host"], "web.example")
+        approved = self.executor.decide(self.req["id"], True)
+        self.assertEqual(approved["status"], "succeeded")
+        self.assertEqual(self.executor.decide(self.req["id"], True), approved)
+        self.assertEqual(self.executor.handle(self.req), approved)
+        self.assertEqual(len(self.calls), 1)
+
+    def test_concurrent_approvals_share_a_durable_claim(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self.executor.handle(self.req)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(lambda _: self.executor.decide(self.req["id"], True), range(4)))
+        reopened = Executor(self.state, self.executor.transport)
+        self.assertEqual(reopened.handle(self.req)["status"], "succeeded")
+        self.assertEqual(len(self.calls), 1)
+
+    def test_denial_expiry_and_changed_arguments_do_not_dispatch(self):
+        from unittest.mock import patch
+        self.executor.handle(self.req)
+        self.assertEqual(self.executor.handle({**self.req, "args": {"command": "echo changed"}})["error"]["code"],
+                         "request_id_conflict")
+        self.assertEqual(self.executor.decide(self.req["id"], False)["status"], "denied")
+        self.assertEqual(self.executor.decide(self.req["id"], True)["status"], "denied")
+        second = {**self.req, "id": uuid4().hex}
+        pending = self.executor.handle(second)
+        with patch("time.time", return_value=pending["expires_at"]):
+            self.assertEqual(self.executor.decide(second["id"], True)["status"], "expired")
+        self.assertEqual(self.calls, [])
+
+    def test_agent_cannot_approve_or_change_read_policy(self):
+        for op, args in [
+            ("approve", {}), ("service_status", {"unit": "*.service"}),
+            ("read_file", {"path": "/var/log/app/../private"}),
+            ("read_file", {"path": "/var/log/application/key"}),
+            ("disk_usage", {"command": "echo hello"}), ("enroll", {"name": "another"}),
+        ]:
+            reply = self.executor.handle({**self.req, "id": uuid4().hex, "operation": op, "args": args})
+            self.assertEqual(reply["status"], "failed")
+        self.assertEqual(self.calls, [])
+
+    def test_disconnect_during_change_requires_inspection(self):
+        from ssh_for_agent.protocol import Problem
+
+        def disconnect(target, req):
+            raise Problem("ssh_disconnected")
+
+        broker = Executor(self.state, disconnect)
+        broker.handle(self.req)
+        reply = broker.decide(self.req["id"], True)
+        self.assertEqual((reply["status"], reply["next_action"]), ("outcome_unknown", "inspect_before_retry"))
+        self.assertEqual(broker.handle({"kind": "status", "id": self.req["id"]}), reply)

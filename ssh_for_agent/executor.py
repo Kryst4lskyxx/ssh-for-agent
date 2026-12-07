@@ -1,0 +1,156 @@
+import json
+import sqlite3
+import time
+from contextlib import closing, contextmanager
+from dataclasses import asdict
+
+from jsonschema.exceptions import ValidationError
+
+from .enrollment import Target, clean_path, private_dir
+from .protocol import CHANGES, NAME, READS, REQUEST_ID, CommandFailed, Problem, result, valid
+
+APPROVAL_SECONDS = 300
+HISTORY_SECONDS = 24 * 60 * 60
+MAX_REQUESTS = 4096
+
+
+def check_args(target, operation, args):
+    if not isinstance(args, dict):
+        raise Problem("invalid_arguments")
+    fields = {"read_file": {"path"}, "disk_usage": set(), "recent_logs": {"unit"},
+              "service_status": {"unit"}, "restart_service": {"unit"}, "run_command": {"command"}}
+    if operation not in fields or set(args) != fields[operation]:
+        raise Problem("invalid_operation_or_arguments")
+    if operation == "read_file":
+        path = args["path"]
+        if not clean_path(path) or not any(path.startswith(root + "/") for root in target.roots):
+            raise Problem("outside_read_scope")
+    elif "unit" in args:
+        if args["unit"] not in target.services:
+            raise Problem("outside_service_scope")
+    elif operation == "run_command":
+        command = args["command"]
+        if not isinstance(command, str) or not command.strip() or "\x00" in command or len(command) > 8192:
+            raise Problem("invalid_command")
+
+
+class Executor:
+    def __init__(self, state, transport):
+        self.state = private_dir(state)
+        self.transport = transport
+        with self.database() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS targets(name TEXT PRIMARY KEY, profile TEXT NOT NULL)")
+            db.execute("""CREATE TABLE IF NOT EXISTS requests(
+                id TEXT PRIMARY KEY, request TEXT NOT NULL, answer TEXT NOT NULL,
+                created INTEGER NOT NULL)""")
+
+    @contextmanager
+    def database(self):
+        with closing(sqlite3.connect(self.state / "executor.sqlite", timeout=10)) as db:
+            db.row_factory = sqlite3.Row
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                yield db
+
+    def enroll(self, target):
+        with self.database() as db:
+            try:
+                db.execute("INSERT INTO targets VALUES (?,?)", (target.name, json.dumps(asdict(target))))
+            except sqlite3.IntegrityError:
+                raise Problem("target_already_enrolled") from None
+
+    @staticmethod
+    def target(db, name):
+        row = db.execute("SELECT profile FROM targets WHERE name=?", (name,)).fetchone()
+        if not row:
+            raise Problem("unknown_target")
+        return Target(**json.loads(row[0]))
+
+    @staticmethod
+    def save(db, answer):
+        db.execute("UPDATE requests SET answer=? WHERE id=?", (json.dumps(answer), answer["request_id"]))
+
+    def lookup(self, db, rid):
+        row = db.execute("SELECT request,answer FROM requests WHERE id=?", (rid,)).fetchone()
+        if not row:
+            raise Problem("unknown_request")
+        req, answer = map(json.loads, row)
+        if answer["status"] == "approval_required" and time.time() >= answer["expires_at"]:
+            answer = result(req, "expired", "stop", "approval_expired")
+            self.save(db, answer)
+        return req, answer
+
+    def handle(self, req):
+        try:
+            if not valid(REQUEST_ID, req.get("id")):
+                raise Problem("invalid_request_id")
+            with self.database() as db:
+                if req.get("kind") == "status" and set(req) == {"id", "kind"}:
+                    return self.lookup(db, req["id"])[1]
+                if (set(req) != {"kind", "id", "operation", "target", "args"} or req["kind"] != "request"
+                        or not valid(NAME, req["target"]) or not valid(NAME, req["operation"])):
+                    raise Problem("invalid_request")
+                if db.execute("SELECT 1 FROM requests WHERE id=?", (req["id"],)).fetchone():
+                    original, answer = self.lookup(db, req["id"])
+                    if original != req:
+                        raise Problem("request_id_conflict")
+                    return answer
+                target = self.target(db, req["target"])
+                check_args(target, req["operation"], req["args"])
+                now = int(time.time())
+                db.execute("DELETE FROM requests WHERE created < ?", (now - HISTORY_SECONDS,))
+                if db.execute("SELECT count(*) FROM requests").fetchone()[0] >= MAX_REQUESTS:
+                    raise Problem("request_history_full")
+                if req["operation"] in READS:
+                    answer = result(req, "outcome_unknown", "retry_read", "execution_started")
+                else:
+                    answer = result(req, "approval_required", "await_human",
+                                    expires_at=now + APPROVAL_SECONDS)
+                db.execute("INSERT INTO requests VALUES (?,?,?,?)",
+                           (req["id"], json.dumps(req), json.dumps(answer), now))
+            if answer["status"] == "approval_required":
+                return answer
+            return self.execute(target, req)
+        except Problem as exc:
+            return result(req, "failed", "stop", str(exc))
+
+    def review(self, rid):
+        with self.database() as db:
+            req, answer = self.lookup(db, rid)
+            profile = self.target(db, req["target"])
+        return {"request_id": rid, "target": profile.name, "host": profile.host, "user": profile.user,
+                "port": profile.port, "host_key": profile.fingerprint(), "operation": req["operation"],
+                "args": req["args"], "status": answer["status"], "expires_at": answer.get("expires_at")}
+
+    def decide(self, rid, approve):
+        with self.database() as db:
+            req, answer = self.lookup(db, rid)
+            if answer["status"] != "approval_required":
+                return answer
+            if not approve:
+                answer = result(req, "denied", "stop", "human_denied")
+                self.save(db, answer)
+                return answer
+            target = self.target(db, req["target"])
+            # Commit the claim before dispatch. A crash can never make this approval reusable.
+            self.save(db, result(req, "outcome_unknown", "inspect_before_retry", "execution_started"))
+        return self.execute(target, req)
+
+    def execute(self, target, req):
+        change = req["operation"] in CHANGES
+        try:
+            data = self.transport(target, req)
+            answer = result(req, "succeeded", "done", data=data)
+        except CommandFailed as exc:
+            answer = result(req, "failed", "inspect_before_retry", str(exc), diagnostics=exc.diagnostics)
+        except Problem as exc:
+            code = str(exc)
+            uncertain = change and code in {"ssh_disconnected", "execution_timeout", "invalid_remote_reply"}
+            action = "inspect_before_retry" if change else "retry_read" if code in {"ssh_disconnected", "execution_timeout"} else "stop"
+            answer = result(req, "outcome_unknown" if uncertain else "failed", action, code)
+        except (OSError, ValueError, ValidationError, RecursionError):
+            answer = result(req, "outcome_unknown" if change else "failed",
+                            "inspect_before_retry" if change else "stop", "invalid_remote_reply")
+        with self.database() as db:
+            self.save(db, answer)
+        return answer
