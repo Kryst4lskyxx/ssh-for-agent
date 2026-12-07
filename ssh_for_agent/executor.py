@@ -1,5 +1,6 @@
 import json
 import sqlite3
+import subprocess
 import time
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
@@ -98,39 +99,53 @@ class Executor:
         profile = Target(**json.loads(row["profile"])) if row["profile"] else None
         return StoredRequest(req, answer, row["generation"], profile)
 
+    def replay(self, db, req):
+        if db.execute("SELECT 1 FROM requests WHERE id=?", (req["id"],)).fetchone():
+            stored = self.lookup(db, req["id"])
+            if stored.request != req:
+                raise Problem("request_id_conflict")
+            return stored.answer
+        return None
+
     def handle(self, req):
         try:
             if not valid(REQUEST_ID, req.get("id")):
                 raise Problem("invalid_request_id")
-            with self.database() as db:
-                if req.get("kind") == "status" and set(req) == {"id", "kind"}:
+            if req.get("kind") == "status" and set(req) == {"id", "kind"}:
+                with self.database() as db:
                     return self.lookup(db, req["id"]).answer
-                required = {"kind", "id", "operation", "target", "args"}
-                if (not required <= req.keys() <= required | {"identity", "port"} or req["kind"] != "request"
-                        or not valid_target(req["target"]) or not valid(NAME, req["operation"])):
-                    raise Problem("invalid_request")
-                if db.execute("SELECT 1 FROM requests WHERE id=?", (req["id"],)).fetchone():
-                    stored = self.lookup(db, req["id"])
-                    if stored.request != req:
-                        raise Problem("request_id_conflict")
-                    return stored.answer
-                profile = None
+            required = {"kind", "id", "operation", "target", "args"}
+            if (not required <= req.keys() <= required | {"identity", "port"} or req["kind"] != "request"
+                    or not valid_target(req["target"]) or not valid(NAME, req["operation"])):
+                raise Problem("invalid_request")
+            target = None
+            if self.chat_access is not None:
+                with self.database() as db:
+                    cached = self.replay(db, req)
+                    if cached is not None:
+                        return cached
                 try:
-                    target = self.target(db, req["target"])
-                except Problem:
-                    if self.chat_access is None:
-                        raise
                     target = self.chat_access.resolve(req)
+                except Problem:
+                    raise
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                    raise Problem("target_resolution_failed") from None
+            with self.database() as db:
+                cached = self.replay(db, req)
+                if cached is not None:
+                    return cached
+                profile = None
+                if target is not None:
                     profile = json.dumps(asdict(target))
-                    # An alternate spelling of an enrolled endpoint must still respect its scope.
+                    # DNS aliases and key rotation make host equivalence ambiguous in a shared state.
                     for row in db.execute("SELECT profile FROM targets"):
                         enrolled = Target(**json.loads(row[0]))
-                        same_host = target.host.lower() == enrolled.host.lower() or target.host_key == enrolled.host_key
-                        if same_host and target.user == enrolled.user and target.port == enrolled.port:
+                        if target.user == enrolled.user:
                             check_args(enrolled, req["operation"], req["args"])
                 else:
                     if "identity" in req or "port" in req:
                         raise Problem("enrolled_target_override")
+                    target = self.target(db, req["target"])
                 check_args(target, req["operation"], req["args"])
                 now = int(time.time())
                 db.execute("DELETE FROM requests WHERE created < ?", (now - HISTORY_SECONDS,))

@@ -28,14 +28,15 @@ def receive(state, agent_uid, access):
         req = {}
         try:
             with conn.makefile("rb") as reader:
-                req = read_frame(reader, REQUEST_LIMIT)
+                try:
+                    req = read_frame(reader, REQUEST_LIMIT)
+                except (ValueError, RecursionError, TimeoutError):
+                    raise Problem("invalid_request") from None
             answer = Executor(state, ssh_execute, access).handle(req)
         except Problem as exc:
             answer = result(req, "failed", "stop", str(exc))
-        except (ValueError, RecursionError):
-            answer = result(req, "failed", "stop", "invalid_request")
-        except (OSError, sqlite3.Error, subprocess.SubprocessError):
-            answer = result(req, "outcome_unknown", "query_status", "executor_error")
+        except (OSError, sqlite3.Error):
+            answer = result(req, "outcome_unknown", "query_status", "executor_storage_error")
         conn.sendall(encode(answer))
 
 

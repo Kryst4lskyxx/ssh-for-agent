@@ -48,8 +48,8 @@ async def run_bounded(argv, payload, limit):
 
 
 def run_ssh(profile, remote, payload, limit):
-    if profile.trust_file and trusted_host_key(profile.host, profile.port, Path(profile.trust_file)) != profile.host_key:
-        raise Problem("host_key_changed")
+    if profile.trust_file:
+        trusted_host_key(profile.host, profile.port, Path(profile.trust_file), pinned=profile.host_key)
     # mkstemp creates an owner-only file. Its unambiguous path is independent of alias/config expansion.
     with tempfile.NamedTemporaryFile(dir="/tmp", prefix="safe-ssh-host-") as known:
         known.write(("enrolled " + profile.host_key + "\n").encode())

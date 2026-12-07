@@ -142,13 +142,13 @@ def resolve_target(opts, *, identity_dir=None, known_hosts=None):
         if identity_dir is not None:
             if not clean_path(str(path)) or any(c in str(path) for c in ("%", "$")):
                 raise Problem("invalid_identity_path")
-            if not path.is_relative_to(identity_dir):
+            path = path.resolve()
+            if not path.is_relative_to(identity_dir) or any(c in str(path) for c in ("%", "$")):
                 raise Problem("identity_outside_allowed_directory")
+        else:
+            path = path.resolve()
         if not path.is_file():
             continue
-        path = path.resolve(strict=True)
-        if identity_dir is not None and (not path.is_relative_to(identity_dir) or any(c in str(path) for c in ("%", "$"))):
-            raise Problem("identity_outside_allowed_directory")
         trusted_chain(path)
         info = path.stat()
         if info.st_uid != os.getuid() or info.st_mode & 0o077 or not stat.S_ISREG(info.st_mode):
@@ -169,7 +169,7 @@ def resolve_target(opts, *, identity_dir=None, known_hosts=None):
     return Target(opts.name, host, user, port, identities, host_key, opts.root, opts.service)
 
 
-def trusted_host_key(host, port, known_hosts):
+def trusted_host_key(host, port, known_hosts, *, pinned=None):
     if not known_hosts.is_file():
         raise Problem("host_key_not_trusted")
     trusted_chain(known_hosts.resolve(strict=True))
@@ -177,16 +177,26 @@ def trusted_host_key(host, port, known_hosts):
     found = subprocess.run(["/usr/bin/ssh-keygen", "-F", lookup, "-f", str(known_hosts)],
                            capture_output=True, text=True, timeout=5)
     keys = []
+    revoked = set()
     for line in found.stdout.splitlines():
         if not line or line.startswith("#"):
             continue
         fields = line.split()
-        if fields[0] == "@revoked":
-            raise Problem("host_key_revoked")
-        if len(fields) >= 3 and fields[1] in KEY_TYPES:
+        if len(fields) >= 4 and fields[0] == "@revoked" and fields[2] in KEY_TYPES:
+            revoked.add(" ".join(fields[2:4]))
+        elif len(fields) >= 3 and fields[1] in KEY_TYPES:
             keys.append(" ".join(fields[1:3]))
-    if found.returncode or not keys:
+    if found.returncode:
         raise Problem("host_key_not_trusted")
+    keys = [key for key in keys if key not in revoked]
+    if pinned in revoked or (not keys and revoked):
+        raise Problem("host_key_revoked")
+    if not keys:
+        raise Problem("host_key_not_trusted")
+    if pinned is not None:
+        if pinned not in keys:
+            raise Problem("host_key_changed")
+        return pinned
     return next((k for k in keys if k.startswith("ssh-ed25519 ")), keys[0])
 
 

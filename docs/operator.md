@@ -41,6 +41,8 @@ The operator must already trust the host’s public key under the resolved hostn
 
 For writes, run `safe-ssh-operator decide REQUEST_ID` in your own terminal. It shows the resolved target, account, pinned host fingerprint, identity paths and exact arguments before asking for a single-use decision. A status lookup in the chat retrieves the result. The operator’s private state holds the connection snapshot for that request.
 
+When upgrading a state that already contains enrollments, on-demand requests must also fit every enrolled scope for the same remote login. This preserves narrower grants across alternate hostnames and host-key rotations. To give the on-demand service an independent policy, pass a fresh `--state DIRECTORY` before both `setup` and `decide`.
+
 ## Optional enrollment for fixed profiles
 
 Obtain the server's public host key from its administrator, console, or another independently verified source. Both commands below use the contents of that public key file. The identity path refers to the operator's private login key. It must be an operator-owned regular file with owner-only permissions.
@@ -80,6 +82,6 @@ The operator's state defaults to `~/.ssh-for-agent` (mode 0700). `--state DIRECT
 ## Limits and recovery
 
 - File content and journal output are capped at 16 KiB. Journal reads request the last 100 entries. Approved commands retain up to 16 KiB per stream. Text uses UTF-8 with replacement for undecodable bytes.
-- The executor allows eight concurrent client requests. SSH connection setup has an eight-second timeout and each execution has a 30-second limit. Disconnecting the client does not guarantee a remote process stopped.
+- Linux socket activation and the manually served broker allow eight concurrent requests. On macOS, launchd schedules the on-demand workers. SSH connection setup has an eight-second timeout and each execution has a 30-second limit. Disconnecting the client does not guarantee a remote process stopped.
 - The operator's private SQLite database contains request arguments and captured output. On new requests it prunes records older than 24 hours. Up to 4,096 requests can be retained at once. Status and replay detection are available while a record is retained. Treat the state and any backups as sensitive.
 - The executor records an approval claim before starting SSH. After interruption, look up the original ID. Inspect the remote state before proposing another change. A nonzero shell exit may follow partial changes.
