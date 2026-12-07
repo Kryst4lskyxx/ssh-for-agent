@@ -135,13 +135,33 @@ def check_first_use():
 
     source = "/srv/scheduler/jobs/example.py"
     Path(source).parent.mkdir(parents=True, exist_ok=True)
-    Path(source).write_text("# fixture file\n")
-    for target, extra in [("stage_read", []), ("remote@127.0.0.1", ["--identity", str(key), "--port", "2222"])]:
+    physical = Path("/home/remote/work/fixture.py")
+    physical.write_text("# fixture file\n")
+    Path(source).symlink_to(physical)
+    shortcut = base / ".zshrc"
+    shortcut.write_text("alias team-ssh='ssh -i ~/.ssh/id_ed25519 -p 2222 -l remote'\n")
+    os.chown(shortcut, opts["user"], opts["group"])
+    standard = key.parent / "known_hosts"
+    pinned = key.parent / "team_hosts"
+    standard.rename(pinned)
+    opts["env"]["SSH_FOR_AGENT_READ_KNOWN_HOSTS"] = str(pinned)
+    assert invoke("request", "team-ssh", "disk_usage", "{}")["error"]["code"] == "ssh_shortcut_needs_host"
+    for target, extra in [("stage", []), ("team-ssh", ["--host", "127.0.0.1"]),
+                          ("remote@127.0.0.1", ["--identity", str(key), "--port", "2222"])]:
         read = invoke("request", target, "read_file", json.dumps({"path": source, "max_bytes": 12000}), *extra)
         assert read.get("data") == {"text": "# fixture file\n", "truncated": False}, read
         assert invoke("status", read["request_id"]) == read
+    del opts["env"]["SSH_FOR_AGENT_READ_KNOWN_HOSTS"]
+    repeat = invoke("request", "team-ssh", "disk_usage", "{}", "--host", "127.0.0.1")
+    assert repeat["status"] == "succeeded", repeat
+    previous = pinned.read_text()
+    pinned.write_text("@revoked " + previous)
+    revoked = invoke("request", "team-ssh", "disk_usage", "{}", "--host", "127.0.0.1")
+    assert revoked["error"]["code"] == "host_key_revoked", revoked
+    pinned.write_text(previous)
+    pinned.rename(standard)
     for operation, args in [("run_command", {"command": "echo test"}), ("restart_service", {"unit": "app.service"})]:
-        reply = invoke("request", "stage_read", operation, json.dumps(args))
+        reply = invoke("request", "stage", operation, json.dumps(args))
         assert reply["error"]["code"] == "approval_executor_required", reply
     print("Passed first-use file inspection by alias and key, read receipts, and refusal of writes without an executor.")
 
@@ -152,7 +172,7 @@ def main():
     run_as("operator", "touch", str(profile))
     profile.write_text("Include hosts.conf\n")
     included = key.parent / "hosts.conf"
-    included.write_text("Host stage stage_read\n HostName 127.0.0.1\n User remote\n Port 2222\n IdentityFile ~/.ssh/id_ed25519\n")
+    included.write_text("Host stage\n HostName 127.0.0.1\n User remote\n Port 2222\n IdentityFile ~/.ssh/id_ed25519\n")
     os.chown(included, pwd.getpwnam("operator").pw_uid, pwd.getpwnam("operator").pw_gid)
     host = Path("/tmp/fixture-host")
     subprocess.run(["ssh-keygen", "-q", "-N", "", "-t", "ed25519", "-f", str(host)], check=True)

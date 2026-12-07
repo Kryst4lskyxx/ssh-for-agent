@@ -5,6 +5,7 @@
 ## [0.0.4] - 2026-12-07
 
 - Run fixed reads using existing SSH credentials when the operator service is absent. Managed deployments retain their configured scopes, and all writes require the isolated executor.
+- Use a literal SSH shell shortcut with a node supplied by the task and an existing verified known-hosts file.
 - Automatically prepare client dependencies on first use, including a checksum-verified uv bootstrap on supported macOS and Linux machines.
 
 ## [0.0.3] - 2026-12-07

@@ -30,6 +30,8 @@ def invoke(argv):
                     req["id"] = value
                 elif flag == "--identity" and "@" in argv[1]:
                     req["identity"] = value
+                elif flag == "--host" and "@" not in argv[1]:
+                    req["host"] = value
                 elif flag == "--port" and "@" in argv[1] and value.isascii() and value.isdecimal():
                     req["port"] = int(value)
                 else:

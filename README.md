@@ -27,6 +27,8 @@ For operator-defined scopes and human-approved writes, use the isolated executor
 
 For example, ask **“Check disk space on my SSH alias `stage`”** or **“Read `/var/log/app/current.log` on `ops@web.example.net` using `~/.ssh/web_ops`.”** For a change, the agent gives you a request ID. Review and approve the exact operation in your operator terminal.
 
+If your shell shortcut supplies a key and login, name the node in the same request, for example **“Use `team-ssh` on `web.example.net` to check disk space.”** Fixed reads use the machine's OpenSSH client and the Linux host's existing `/usr/bin/python3`.
+
 ## Contributing
 
 Bug reports, feature requests, and pull requests are welcome. The guide covers reporting problems with synthetic examples and testing changes to the approval boundary. [Contributing guide](CONTRIBUTING.md)

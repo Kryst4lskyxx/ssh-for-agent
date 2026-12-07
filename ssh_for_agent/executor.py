@@ -121,7 +121,8 @@ class Executor:
                 with self.database() as db:
                     return self.lookup(db, req["id"]).answer
             required = {"kind", "id", "operation", "target", "args"}
-            if (not required <= req.keys() <= required | {"identity", "port"} or req["kind"] != "request"
+            options = {"identity", "port", "host"} if self.account_reads_only else {"identity", "port"}
+            if (not required <= req.keys() <= required | options or req["kind"] != "request"
                     or not valid_target(req["target"]) or not valid(NAME, req["operation"])):
                 raise Problem("invalid_request")
             if self.account_reads_only:

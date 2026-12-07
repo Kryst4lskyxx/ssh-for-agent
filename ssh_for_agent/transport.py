@@ -74,11 +74,14 @@ def verify_target(profile):
         raise Problem("enrollment_verification_failed")
 
 
-def ssh_read(profile, request):
+def ssh_read(profile, request, *, resolve_file_path=False):
     op = request["operation"]
     if op not in READS:
         raise Problem("invalid_read_operation")
-    out, _, code = run_ssh(profile, READ_COMMAND, encode({"operation": op, "args": request["args"]}), 128 * 1024)
+    payload = {"operation": op, "args": request["args"]}
+    if resolve_file_path and op == "read_file":
+        payload["resolve_file_path"] = True
+    out, _, code = run_ssh(profile, READ_COMMAND, encode(payload), 128 * 1024)
     if code == 255 or code < 0:
         raise Problem("ssh_disconnected")
     if code in {69, 126, 127} or (code == 66 and op in {"recent_logs", "service_status"}):

@@ -26,6 +26,18 @@ def client(*args, socket_path):
 
 
 class AgentCLI(unittest.TestCase):
+    def test_shell_shortcuts_use_a_literal_login_and_identity(self):
+        from ssh_for_agent.account_reads import shell_shortcut
+        from ssh_for_agent.protocol import Problem
+        with tempfile.TemporaryDirectory() as tmp, patch("pathlib.Path.home", return_value=Path(tmp)), \
+                patch.dict(os.environ, SHELL="/bin/zsh"):
+            config = Path(tmp) / ".zshrc"
+            config.write_text("alias team-ssh='ssh -i ~/.ssh/team -l ops'\n")
+            self.assertEqual(shell_shortcut("team-ssh"), ({"-i": "~/.ssh/team", "-l": "ops"}, None))
+            config.write_text("alias team-ssh='ssh -i ~/.ssh/team -l ops -v host'\n")
+            with self.assertRaisesRegex(Problem, "unsupported_ssh_shortcut"):
+                shell_shortcut("team-ssh")
+
     def test_stopped_installed_service_blocks_the_account_route(self):
         from ssh_for_agent.endpoint import service_socket
         from ssh_for_agent.protocol import Problem

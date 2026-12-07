@@ -14,7 +14,13 @@ Select the coding agent at the prompt. Add `-g` for installation across projects
 
 On a machine without an executor, the client uses the caller's declarative OpenSSH aliases and host keys in `~/.ssh/known_hosts`. A direct destination takes the path to a private identity owned by that account. For an alias with no matching identity file, an existing SSH agent can provide the login key. The same four fixed operations, argument checks, host-key verification, timeouts, and output limits apply. The caller's remote filesystem and service permissions govern reads. Read receipts are held in a private per-UID directory under the OS temporary directory, subject to OS cleanup.
 
+Existing-account file reads resolve the named path and open a regular file. This allows a deployment path to point to its current release. Managed file reads require every component under the configured scope to be free of symlinks.
+
 Requests to an explicitly configured socket or a provisioned on-demand executor use that route exclusively. A stopped or inaccessible configured service returns an error. Changes require the isolated setup below. The client never enables a system service as part of first use.
+
+Fixed reads also recognize a literal top-level shell declaration such as `alias team-ssh='ssh -i ~/.ssh/team -l ops'`. Supply `--host NODE` when the shortcut leaves the destination to its caller. The reader accepts static `-i`, `-l`, and optional `-p` settings and an optional fixed hostname. It parses the declaration as data. Dynamic functions and extra SSH options are unsupported. For a previously verified trust file at a custom location, set `SSH_FOR_AGENT_READ_KNOWN_HOSTS` to its absolute path for that read.
+
+After a successful account read with a custom trust file, the private read history remembers the path for that connection. Later reads check the standard file first. If it has no pin, they can use the remembered file for the same resolved host and port. Removing or revoking the pin blocks future authentication through that file. Clearing the temporary read state also clears these references.
 
 ## Install the operator executor
 

@@ -15,6 +15,8 @@ safe-ssh request stage disk_usage '{}'
 safe-ssh request ops@web.example.net read_file '{"path":"/var/log/app/current.log","max_bytes":2048}' --identity '~/.ssh/web_ops'
 ```
 
+For a literal shell shortcut such as `alias team-ssh='ssh -i ~/.ssh/team -l ops'`, use `safe-ssh request team-ssh read_file '{"path":"/var/log/app/current.log","max_bytes":2048}' --host web.example.net`. Use the node identified in the user's task. A shortcut can supply just the login and key. If it returns `ssh_shortcut_needs_host` and the task identifies no node, ask for the destination. When repeating a check that used a separate verified known-hosts file, supply that existing absolute path via `SSH_FOR_AGENT_READ_KNOWN_HOSTS` on first use. Subsequent reads can reuse that reference and recheck the file.
+
 The client uses a configured executor first. On an unprovisioned machine it runs the four fixed reads with the current account's SSH access. Use only targets, files, and services within the user's task. Fixed reads use the login's existing permissions. For `ssh_alias_not_configured`, obtain the actual OpenSSH alias or the destination and key path. For host trust errors, surface the error. Keep host verification enabled.
 
 For `approval_executor_required`, report that the change was blocked before SSH. A configured isolated executor is required for all writes and free-form commands. For `approval_required`, present the exact target, change, and request ID for the operator's separate terminal. [Operator setup](docs/operator.md#enable-on-demand-access-once)

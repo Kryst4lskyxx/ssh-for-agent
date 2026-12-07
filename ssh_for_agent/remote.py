@@ -71,7 +71,12 @@ def main():
     req = json.load(sys.stdin)
     op, args = req["operation"], req["args"]
     if op == "read_file":
-        data = read_file(args["path"], args.get("max_bytes", LIMIT))
+        path = args["path"]
+        if req.get("resolve_file_path") is True:
+            # Existing-account reads follow the caller's named file. The managed executor
+            # omits this flag and checks every original component against symlink traversal.
+            path = os.path.realpath(path)
+        data = read_file(path, args.get("max_bytes", LIMIT))
     elif op == "disk_usage":
         fs = os.statvfs("/")
         data = {"total_bytes": fs.f_blocks * fs.f_frsize, "available_bytes": fs.f_bavail * fs.f_frsize}
