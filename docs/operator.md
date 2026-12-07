@@ -1,6 +1,6 @@
 # Operator setup
 
-Use a macOS or Linux operator account and a separate, unprivileged local OS account for the agent. Run the agent runtime and its shell under the agent account. The broker authenticates that UID using Unix socket peer credentials and refuses UID 0 or its own UID as the agent. The human runs enrollment, the broker, and decisions as the operator.
+Use a macOS or Linux operator account and a separate, unprivileged local OS account for the agent. Run the agent runtime and its shell under the agent account. The broker authenticates that UID using Unix socket peer credentials and refuses UID 0 or its own UID as the agent. The human configures access and reviews changes as the operator.
 
 Keep the operator's installation, SSH identities, SSH agent sockets, terminal, home directory, state, and any alternative credentials for these hosts outside the agent account's control. Account separation assumes the agent cannot elevate to the operator, edit their startup files, access a privileged container daemon, or reach an authenticated SSH control socket. Choose remote credentials with permissions appropriate to the work.
 
@@ -24,7 +24,24 @@ python3 -m venv ~/.venvs/ssh-for-agent
 export PATH="$HOME/.venvs/ssh-for-agent/bin:$PATH"
 ```
 
-## Enroll a target
+## Enable on-demand access once
+
+From the SSH credential owner’s terminal, run the following **as the operator**, substituting the actual separate account that runs the agent. Setup asks for administrative permission to install the OS service definition. It uses launchd on macOS and systemd on Linux.
+
+```sh
+safe-ssh-operator setup --agent-user sshagent \
+  --root /var/log/app --service app.service
+```
+
+The OS owns the listener and starts an isolated worker when a request arrives. The client finds it using the agent account’s UID. On a new chat, give the agent an OpenSSH alias such as `stage`, or a destination such as `ops@web.example.net` together with a literal identity path such as `~/.ssh/web_ops`. Direct requests also accept a nonstandard port. On-demand workers read keys and SSH configuration in the operator account. Use batch-accessible keys. A system service normally has no access to a desktop session’s unlocked SSH agent.
+
+Setup delegates the supplied read roots and service names **across the hosts and remote logins accessible with the selected keys and host trust file**. Limit this delegation with `--identity-dir /absolute/key/directory` and `--known-hosts /absolute/trusted_hosts` for installations that should reach only a subset. The defaults are the operator’s `~/.ssh` and `~/.ssh/known_hosts`. With no roots or services, the free inspection is disk usage. Keep an independent state directory per agent when provisioning multiple agent accounts.
+
+The operator must already trust the host’s public key under the resolved hostname (or `[hostname]:port` for nonstandard ports). Hashed OpenSSH entries work. If a host is new, verify and add its public host key through your usual SSH trust process. A missing, changed, or revoked key blocks the operation. On-demand aliases use declarative `Host` entries and static `Include` files in the operator’s user SSH config. They honor the login, hostname, port, and identity files. A config containing `Match` returns `unsupported_alias_match`; supply `user@host` and a key path in that case. Jump hosts, CA-only host entries, and interactive authentication are outside this transport’s supported connection forms.
+
+For writes, run `safe-ssh-operator decide REQUEST_ID` in your own terminal. It shows the resolved target, account, pinned host fingerprint, identity paths and exact arguments before asking for a single-use decision. A status lookup in the chat retrieves the result. The operator’s private state holds the connection snapshot for that request.
+
+## Optional enrollment for fixed profiles
 
 Obtain the server's public host key from its administrator, console, or another independently verified source. Both commands below use the contents of that public key file. The identity path refers to the operator's private login key. It must be an operator-owned regular file with owner-only permissions.
 
@@ -44,9 +61,9 @@ Repeat `--root` and `--service` for additional scopes. File reads descend from a
 
 Linux file and disk inspection uses `/usr/bin/python3` (3.8+) and file inspection uses mounted procfs. Journal and service operations also require systemd and its client utilities. The executor returns `unsupported_operation` when the required runtime or service manager is unavailable. Approved shell commands run under the enrolled remote login using `/bin/sh`. Review the effects of any programs or scripts they call.
 
-## Start the broker and review changes
+## Optional manually served broker
 
-As the operator, create a traversable socket directory owned by the operator. The resolved directory must prevent writes by other accounts. This example uses an existing unprivileged account named `sshagent`.
+For existing sessions that use an explicit socket and enrolled profiles, create a traversable socket directory owned by the operator. The resolved directory must prevent writes by other accounts. This example uses an existing unprivileged account named `sshagent`.
 
 ```sh
 socket_dir="/tmp/safe-ssh-$USER"

@@ -8,6 +8,11 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from ssh_for_agent.activation import definitions
+from ssh_for_agent.endpoint import default_socket
+from ssh_for_agent.enrollment import ChatAccess
 
 base = Path("/home/operator")
 sock = Path("/run/ssh-for-agent/socket")
@@ -62,11 +67,70 @@ def terminal_approve(rid):
         os.close(master)
 
 
+def check_on_demand(host):
+    uid = pwd.getpwnam("agent").pw_uid
+    op = pwd.getpwnam("operator")
+    address = default_socket(uid)
+    known = key.parent / "known_hosts"
+    known.write_text("[127.0.0.1]:2222 " + host.with_suffix(".pub").read_text())
+    os.chown(known, op.pw_uid, op.pw_gid)
+    access = ChatAccess(known, key.parent, ["/home/remote/work"], [])
+    with TemporaryDirectory() as tmp:
+        units = []
+        for name, data in definitions("linux", "operator", uid, state, access).items():
+            unit = Path(tmp) / name
+            unit.write_bytes(data)
+            units.append(str(unit))
+        subprocess.run(["systemd-analyze", "verify", *units], check=True)
+
+    # Exercise systemd's real per-connection inetd handoff without running PID 1 in the test image.
+    manager = subprocess.Popen(["systemd-socket-activate", "--inetd", "--accept", "--listen", str(address),
+                                "setpriv", "--reuid", str(op.pw_uid), "--regid", str(op.pw_gid), "--clear-groups",
+                                "/usr/bin/env", "HOME=" + str(base), sys.executable, "-I", "-m",
+                                "ssh_for_agent.operator", "--state", str(state), "activate", "--agent-uid", str(uid),
+                                "--known-hosts", str(known), "--identity-dir", str(key.parent),
+                                "--root", "/home/remote/work"])
+    def invoke(*args):
+        opts = user_options("agent")
+        del opts["env"]["SSH_FOR_AGENT_SOCKET"]
+        p = subprocess.run([*client_cmd, *args], **opts, capture_output=True, text=True, timeout=15)
+        return json.loads(p.stdout)
+
+    try:
+        for _ in range(100):
+            if address.exists():
+                break
+            time.sleep(0.05)
+        address.chmod(0o666)
+        assert not state.exists()
+        for target, extra in [("stage", []), ("remote@127.0.0.1", ["--identity", "~/.ssh/id_ed25519", "--port", "2222"])]:
+            read = invoke("request", target, "read_file", '{"path":"/home/remote/work/log"}', *extra)
+            assert read.get("data", {}).get("text") == "hello\n", read
+        restricted = invoke("request", "stage", "read_file", '{"path":"/etc/shadow"}')
+        assert restricted["error"]["code"] == "outside_read_scope", restricted
+        out = marker.with_name("on-demand")
+        change = invoke("request", "stage", "run_command", json.dumps({"command": f"echo approved >> {out}"}))
+        assert change["status"] == "approval_required" and not out.exists(), change
+        rid = change["request_id"]
+        assert invoke("status", rid)["status"] == "approval_required"
+        terminal_approve(rid)
+        assert invoke("status", rid)["status"] == "succeeded"
+        run_as("operator", *op_cmd, "decide", rid)
+        assert out.read_text() == "approved\n"
+        print("Passed on-demand alias and direct SSH, scoped reads, independent change approval and replay.")
+    finally:
+        manager.terminate()
+        manager.wait(5)
+
+
 def main():
     run_as("operator", "mkdir", "-m", "700", str(key.parent))
     run_as("operator", "ssh-keygen", "-q", "-N", "", "-t", "ed25519", "-f", str(key))
     run_as("operator", "touch", str(profile))
-    profile.write_text("Host stage\n HostName 127.0.0.1\n User remote\n Port 2222\n IdentityFile ~/.ssh/id_ed25519\n")
+    profile.write_text("Include hosts.conf\n")
+    included = key.parent / "hosts.conf"
+    included.write_text("Host stage\n HostName 127.0.0.1\n User remote\n Port 2222\n IdentityFile ~/.ssh/id_ed25519\n")
+    os.chown(included, pwd.getpwnam("operator").pw_uid, pwd.getpwnam("operator").pw_gid)
     host = Path("/tmp/fixture-host")
     subprocess.run(["ssh-keygen", "-q", "-N", "", "-t", "ed25519", "-f", str(host)], check=True)
     run_as("remote", "mkdir", "-m", "700", "/home/remote/.ssh", "/home/remote/work")
@@ -80,6 +144,7 @@ def main():
     sock.parent.mkdir(mode=0o755)
     os.chown(sock.parent, pwd.getpwnam("operator").pw_uid, pwd.getpwnam("operator").pw_gid)
     try:
+        check_on_demand(host)
         for name, source in [("alias", ["--alias", "stage"]),
                              ("direct", ["--destination", "remote@127.0.0.1", "--port", "2222", "--identity", str(key)])]:
             receipt = run_as("operator", *op_cmd, "enroll", name, *source, "--root", "/home/remote/work",

@@ -6,32 +6,39 @@ from uuid import uuid4
 
 from jsonschema.exceptions import ValidationError
 
+from .endpoint import service_socket
 from .protocol import (NAME, REQUEST_ID, REQUEST_LIMIT, RESPONSE_LIMIT, VALIDATOR,
-                       Problem, encode, read_frame, result, valid)
+                       Problem, encode, read_frame, result, valid, valid_target)
 
 
 def invoke(argv):
-    req = {"id": uuid4().hex}
+    req: dict = {"id": uuid4().hex}
     connected = False
     try:
         if len(argv) == 2 and argv[0] == "status" and valid(REQUEST_ID, argv[1]):
             req.update(kind="status", id=argv[1])
-        elif len(argv) in (4, 6) and argv[0] == "request":
-            if len(argv) == 6:
-                if argv[4] != "--id" or not valid(REQUEST_ID, argv[5]):
-                    raise Problem("invalid_request_id")
-                req["id"] = argv[5]
-            if not valid(NAME, argv[1]) or not valid(NAME, argv[2]):
+        elif len(argv) >= 4 and argv[0] == "request":
+            if not valid_target(argv[1]) or not valid(NAME, argv[2]):
                 raise Problem("invalid_request")
             req.update(kind="request", target=argv[1], operation=argv[2], args=json.loads(argv[3]))
+            options = argv[4:]
+            if len(options) % 2 or len(set(options[::2])) != len(options) // 2:
+                raise Problem("invalid_usage")
+            for flag, value in zip(options[::2], options[1::2]):
+                if flag == "--id" and valid(REQUEST_ID, value):
+                    req["id"] = value
+                elif flag == "--identity" and "@" in argv[1]:
+                    req["identity"] = value
+                elif flag == "--port" and "@" in argv[1] and value.isascii() and value.isdecimal():
+                    req["port"] = int(value)
+                else:
+                    raise Problem("invalid_request_option")
         else:
             raise Problem("invalid_usage")
         frame = encode(req)
         if len(frame) > REQUEST_LIMIT:
             raise Problem("request_too_large")
-        path = os.environ.get("SSH_FOR_AGENT_SOCKET")
-        if not path:
-            raise Problem("socket_not_configured")
+        path = os.environ.get("SSH_FOR_AGENT_SOCKET") or service_socket(os.getuid())
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             sock.settimeout(45)
             sock.connect(path)

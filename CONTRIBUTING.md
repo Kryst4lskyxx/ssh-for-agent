@@ -5,7 +5,7 @@ Open an issue for an unexpected SSH result or a proposed capability. For a bug, 
 ## Sending a pull request
 
 1. Branch from `main`. Keep each pull request focused on one change.
-2. For a new operation, describe its remote effects and allowed arguments. Free reads must fit the enrolled scope. Changes require a single-use human approval bound to the reviewed target and arguments.
+2. For a new operation, describe its remote effects and allowed arguments. Free reads must fit the operator-configured scope. Changes require a single-use human approval bound to the reviewed target and arguments.
 3. If the agent-visible response changes, update the JSON Schema and exercise both success and failure through the CLI or executor. Document user-visible changes under **Unreleased** in the [changelog](CHANGELOG.md).
 4. Run the checks below and open a pull request against `main`. Include the test results and any platform-specific limits you found.
 

@@ -8,7 +8,7 @@ from uuid import uuid4
 from jsonschema.exceptions import ValidationError
 
 from .enrollment import Target, clean_path, private_dir
-from .protocol import NAME, READS, REQUEST_ID, CommandFailed, Problem, result, valid
+from .protocol import NAME, READS, REQUEST_ID, CommandFailed, Problem, result, valid, valid_target
 
 APPROVAL_SECONDS = 300
 HISTORY_SECONDS = 24 * 60 * 60
@@ -20,6 +20,7 @@ class StoredRequest:
     request: dict
     answer: dict
     generation: str
+    profile: Target | None
 
 
 def check_args(target, operation, args):
@@ -43,18 +44,21 @@ def check_args(target, operation, args):
 
 
 class Executor:
-    def __init__(self, state, transport):
+    def __init__(self, state, transport, chat_access=None):
         self.state = private_dir(state)
         self.transport = transport
+        self.chat_access = chat_access
         with self.database() as db:
             db.execute("CREATE TABLE IF NOT EXISTS targets(name TEXT PRIMARY KEY, profile TEXT NOT NULL)")
             db.execute("""CREATE TABLE IF NOT EXISTS requests(
                 id TEXT PRIMARY KEY, request TEXT NOT NULL, answer TEXT NOT NULL,
-                created INTEGER NOT NULL, generation TEXT NOT NULL)""")
+                created INTEGER NOT NULL, generation TEXT NOT NULL, profile TEXT)""")
             columns = {row["name"] for row in db.execute("PRAGMA table_info(requests)")}
             if "generation" not in columns:
                 db.execute("ALTER TABLE requests ADD COLUMN generation TEXT NOT NULL DEFAULT ''")
                 db.execute("UPDATE requests SET generation=lower(hex(randomblob(16)))")
+            if "profile" not in columns:
+                db.execute("ALTER TABLE requests ADD COLUMN profile TEXT")
 
     @contextmanager
     def database(self):
@@ -84,14 +88,15 @@ class Executor:
                    (json.dumps(answer), answer["request_id"], generation))
 
     def lookup(self, db, rid):
-        row = db.execute("SELECT request,answer,generation FROM requests WHERE id=?", (rid,)).fetchone()
+        row = db.execute("SELECT request,answer,generation,profile FROM requests WHERE id=?", (rid,)).fetchone()
         if not row:
             raise Problem("unknown_request")
         req, answer = json.loads(row["request"]), json.loads(row["answer"])
         if answer["status"] == "approval_required" and time.time() >= answer["expires_at"]:
             answer = result(req, "expired", "stop", "approval_expired")
             self.save(db, answer, row["generation"])
-        return StoredRequest(req, answer, row["generation"])
+        profile = Target(**json.loads(row["profile"])) if row["profile"] else None
+        return StoredRequest(req, answer, row["generation"], profile)
 
     def handle(self, req):
         try:
@@ -100,15 +105,32 @@ class Executor:
             with self.database() as db:
                 if req.get("kind") == "status" and set(req) == {"id", "kind"}:
                     return self.lookup(db, req["id"]).answer
-                if (set(req) != {"kind", "id", "operation", "target", "args"} or req["kind"] != "request"
-                        or not valid(NAME, req["target"]) or not valid(NAME, req["operation"])):
+                required = {"kind", "id", "operation", "target", "args"}
+                if (not required <= req.keys() <= required | {"identity", "port"} or req["kind"] != "request"
+                        or not valid_target(req["target"]) or not valid(NAME, req["operation"])):
                     raise Problem("invalid_request")
                 if db.execute("SELECT 1 FROM requests WHERE id=?", (req["id"],)).fetchone():
                     stored = self.lookup(db, req["id"])
                     if stored.request != req:
                         raise Problem("request_id_conflict")
                     return stored.answer
-                target = self.target(db, req["target"])
+                profile = None
+                try:
+                    target = self.target(db, req["target"])
+                except Problem:
+                    if self.chat_access is None:
+                        raise
+                    target = self.chat_access.resolve(req)
+                    profile = json.dumps(asdict(target))
+                    # An alternate spelling of an enrolled endpoint must still respect its scope.
+                    for row in db.execute("SELECT profile FROM targets"):
+                        enrolled = Target(**json.loads(row[0]))
+                        same_host = target.host.lower() == enrolled.host.lower() or target.host_key == enrolled.host_key
+                        if same_host and target.user == enrolled.user and target.port == enrolled.port:
+                            check_args(enrolled, req["operation"], req["args"])
+                else:
+                    if "identity" in req or "port" in req:
+                        raise Problem("enrolled_target_override")
                 check_args(target, req["operation"], req["args"])
                 now = int(time.time())
                 db.execute("DELETE FROM requests WHERE created < ?", (now - HISTORY_SECONDS,))
@@ -120,8 +142,8 @@ class Executor:
                     answer = result(req, "approval_required", "await_human",
                                     expires_at=now + APPROVAL_SECONDS)
                 generation = uuid4().hex
-                db.execute("INSERT INTO requests(id,request,answer,created,generation) VALUES (?,?,?,?,?)",
-                           (req["id"], json.dumps(req), json.dumps(answer), now, generation))
+                db.execute("INSERT INTO requests(id,request,answer,created,generation,profile) VALUES (?,?,?,?,?,?)",
+                           (req["id"], json.dumps(req), json.dumps(answer), now, generation, profile))
             if answer["status"] == "approval_required":
                 return answer
             return self.execute(target, req, generation)
@@ -132,10 +154,11 @@ class Executor:
         with self.database() as db:
             stored = self.lookup(db, rid)
             req, answer = stored.request, stored.answer
-            profile = self.target(db, req["target"])
+            profile = stored.profile or self.target(db, req["target"])
         return {"request_id": rid, "generation": stored.generation,
                 "target": profile.name, "host": profile.host, "user": profile.user,
-                "port": profile.port, "host_key": profile.fingerprint(), "operation": req["operation"],
+                "port": profile.port, "host_key": profile.fingerprint(), "identities": profile.identities,
+                "operation": req["operation"],
                 "args": req["args"], "status": answer["status"], "expires_at": answer.get("expires_at")}
 
     def decide(self, review, approve):
@@ -150,7 +173,7 @@ class Executor:
                 answer = result(req, "denied", "stop", "human_denied")
                 self.save(db, answer, stored.generation)
                 return answer
-            target = self.target(db, req["target"])
+            target = stored.profile or self.target(db, req["target"])
             # Commit the claim before dispatch. A crash can never make this approval reusable.
             self.save(db, result(req, "outcome_unknown", "inspect_before_retry", "execution_started"),
                       stored.generation)

@@ -8,7 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .enrollment import resolve_target
+from .activation import receive, setup
+from .enrollment import ChatAccess, resolve_target
 from .executor import Executor
 from .protocol import Problem
 from .server import serve
@@ -47,9 +48,26 @@ def main():
     listen.add_argument("--socket", required=True, type=Path)
     listen.add_argument("--agent-user", required=True)
     subs.add_parser("decide").add_argument("request_id")
+    enable = subs.add_parser("setup", help="Install on-demand service activation for an agent account")
+    enable.add_argument("--agent-user", required=True)
+    activate = subs.add_parser("activate", help="Handle one OS-activated connection")
+    activate.add_argument("--agent-uid", required=True, type=int)
+    for command in (enable, activate):
+        command.add_argument("--known-hosts", type=Path, default=Path.home() / ".ssh/known_hosts")
+        command.add_argument("--identity-dir", type=Path, default=Path.home() / ".ssh")
+        command.add_argument("--root", action="append", default=[])
+        command.add_argument("--service", action="append", default=[])
     args = parser.parse_args()
     os.umask(0o077)
     try:
+        if args.action in {"setup", "activate"}:
+            access = ChatAccess(args.known_hosts.expanduser().resolve(), args.identity_dir.expanduser().resolve(),
+                                args.root, args.service)
+            if args.action == "setup":
+                setup(args, access)
+            else:
+                receive(args.state, args.agent_uid, access)
+            return 0
         executor = Executor(args.state, ssh_execute)
         if args.action == "enroll":
             target = resolve_target(args)
