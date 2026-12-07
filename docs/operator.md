@@ -6,23 +6,21 @@ Keep the operator's installation, SSH identities, SSH agent sockets, terminal, h
 
 ## Install the agent skill
 
-From the agent account, run this in the project that will use the skill.
-
-```sh
-npx skills add Kryst4lskyxx/ssh-for-agent
-```
+From the agent account, install the reviewed commit into the project that will use the skill. Follow the checkout and `npx skills add` commands in the [installation guide](../README.md#install-the-agent-skill).
 
 Select the coding agent at the prompt. Add `-g` for installation across projects. The installer includes the client, its JSON Schema, and the skill instructions. Run the bundled client with `uv run --no-project --script /path/to/installed/ssh-for-agent/scripts/safe-ssh` followed by its arguments. With Python 3.10+ and `jsonschema>=4.18,<5` already installed, `python3 /path/to/installed/ssh-for-agent/scripts/safe-ssh` also works.
 
 ## Install the operator executor
 
-In the **operator account**, use a trusted checkout protected from writes by the agent. Install with Python 3.10+ and OpenSSH available at `/usr/bin/ssh` and `/usr/bin/ssh-keygen`.
+In the **operator account**, use a clean checkout of the same reviewed commit, protected from writes by the agent. Confirm `git rev-parse HEAD` matches the full SHA you selected. Install with Python 3.10+ and OpenSSH available at `/usr/bin/ssh` and `/usr/bin/ssh-keygen`.
 
 ```sh
 python3 -m venv ~/.venvs/ssh-for-agent
 ~/.venvs/ssh-for-agent/bin/pip install .
 export PATH="$HOME/.venvs/ssh-for-agent/bin:$PATH"
 ```
+
+To upgrade an existing setup, install the new skill and run the same `pip install .` command from the reviewed checkout in the operator's existing environment. On-demand workers load the new version on their next connection. Restart a manually served broker to load it. File and journal excerpt limits require executor v0.0.3 or later.
 
 ## Enable on-demand access once
 
@@ -81,7 +79,7 @@ The operator's state defaults to `~/.ssh-for-agent` (mode 0700). `--state DIRECT
 
 ## Limits and recovery
 
-- File content and journal output are capped at 16 KiB. Journal reads request the last 100 entries. Approved commands retain up to 16 KiB per stream. Text uses UTF-8 with replacement for undecodable bytes.
+- File and journal output are capped at 16 KiB. File reads accept an optional `max_bytes` (1–16384, default 16384). Journal reads accept an optional `entries` (1–100, default 100) for the selected unit. Journal output can come from third-party input to that service. Approved commands retain up to 16 KiB per stream. Text uses UTF-8 with replacement for undecodable bytes.
 - Linux socket activation and the manually served broker allow eight concurrent requests. On macOS, launchd schedules the on-demand workers. SSH connection setup has an eight-second timeout and each execution has a 30-second limit. Disconnecting the client does not guarantee a remote process stopped.
 - The operator's private SQLite database contains request arguments and captured output. On new requests it prunes records older than 24 hours. Up to 4,096 requests can be retained at once. Status and replay detection are available while a record is retained. Treat the state and any backups as sensitive.
 - The executor records an approval claim before starting SSH. After interruption, look up the original ID. Inspect the remote state before proposing another change. A nonzero shell exit may follow partial changes.

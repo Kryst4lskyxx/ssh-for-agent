@@ -7,7 +7,7 @@ Use numeric `MAJOR.MINOR.PATCH` versions and publish a matching `vMAJOR.MINOR.PA
 1. Pick the release version. From the repository root, set `version` to the number without the `v` prefix and run the version helper.
 
    ```sh
-   version=0.0.2
+   version=0.0.3
    python3 scripts/bump-version.py "$version"
    ```
 
@@ -38,6 +38,8 @@ awk -v heading="## [$version] - " '
   selected && NF { print }
 ' CHANGELOG.md > "$notes"
 test -s "$notes" || exit 1
+commit=$(git rev-parse HEAD) || exit 1
+printf '\nReviewed source commit: `%s`.\n' "$commit" >> "$notes"
 git tag -a "$tag" -F "$notes" &&
   git push origin "refs/tags/$tag" &&
   gh release create "$tag" --verify-tag --title "$tag" --notes-file "$notes"

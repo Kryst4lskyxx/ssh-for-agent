@@ -8,13 +8,18 @@ Give an agent scoped SSH access to Linux hosts. Scoped file, service, log, and d
 
 ## Install the agent skill
 
-Run this in the project where you use your agent, then select your agent when prompted.
+Choose a release and review its commit on GitHub. To install that exact source, replace `REVIEWED_COMMIT_SHA` with the full commit ID and run this from your agent project. The installer reads from the verified checkout. [Releases](https://github.com/Kryst4lskyxx/ssh-for-agent/releases)
 
 ```sh
-npx skills add Kryst4lskyxx/ssh-for-agent
+ssh_skill_commit=REVIEWED_COMMIT_SHA
+ssh_skill_source=$(mktemp -d) &&
+  git clone --no-checkout https://github.com/Kryst4lskyxx/ssh-for-agent.git "$ssh_skill_source" &&
+  git -C "$ssh_skill_source" checkout --detach "$ssh_skill_commit" &&
+  test "$(git -C "$ssh_skill_source" rev-parse HEAD)" = "$ssh_skill_commit" &&
+  npx skills add "$ssh_skill_source" --skill ssh-for-agent --copy
 ```
 
-For a non-interactive Codex installation, use `npx skills add Kryst4lskyxx/ssh-for-agent --skill ssh-for-agent -a codex -y`. Add `-g` to install across projects. The skill includes its client launcher and [result schema](ssh_for_agent/result.schema.json). [Skills CLI installation options](https://github.com/vercel-labs/skills#install-a-skill)
+Select your agent when prompted, or append `-a codex -y` for a non-interactive Codex installation. Add `-g` to install across projects. For a one-command install by release tag, use `npx skills add https://github.com/Kryst4lskyxx/ssh-for-agent/tree/v0.0.3`. The skill includes its client launcher and [result schema](ssh_for_agent/result.schema.json). [Skills CLI installation options](https://github.com/vercel-labs/skills#install-a-skill)
 
 The bundled client uses [uv](https://docs.astral.sh/uv/) to run Python 3.10+ and cache its dependency on first use. An existing Python 3.10+ environment with `jsonschema` 4.18–4.x can also run the launcher directly. After one-time machine setup, give the agent an SSH alias or a destination and key path in chat. The OS launches the credential-isolated executor per request. [Operator setup](docs/operator.md)
 
@@ -26,11 +31,7 @@ Bug reports, feature requests, and pull requests are welcome. The guide covers r
 
 ## Releasing (maintainers)
 
-Each release has a Git tag, a GitHub Release, and a changelog entry. Use the tag URL to install a specific version. This command installs `v0.0.2`.
-
-```sh
-npx skills add https://github.com/Kryst4lskyxx/ssh-for-agent/tree/v0.0.2
-```
+Each release has a Git tag, a GitHub Release, and a changelog entry.
 
 [Release procedure](RELEASING.md) · [Changelog](CHANGELOG.md)
 

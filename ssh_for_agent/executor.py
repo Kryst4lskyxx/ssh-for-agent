@@ -29,8 +29,13 @@ def check_args(target, operation, args):
         raise Problem("invalid_arguments")
     fields = {"read_file": {"path"}, "disk_usage": set(), "recent_logs": {"unit"},
               "service_status": {"unit"}, "restart_service": {"unit"}, "run_command": {"command"}}
-    if operation not in fields or set(args) != fields[operation]:
+    optional = {"read_file": {"max_bytes"}, "recent_logs": {"entries"}}
+    required = fields.get(operation)
+    if required is None or not required <= args.keys() <= required | optional.get(operation, set()):
         raise Problem("invalid_operation_or_arguments")
+    for field, maximum in (("max_bytes", 16384), ("entries", 100)):
+        if field in args and (type(args[field]) is not int or not 1 <= args[field] <= maximum):
+            raise Problem("invalid_arguments")
     if operation == "read_file":
         path = args["path"]
         if not clean_path(path) or not any(path.startswith(root + "/") for root in target.roots):

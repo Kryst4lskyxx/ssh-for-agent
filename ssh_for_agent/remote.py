@@ -9,11 +9,11 @@ LIMIT = 16384
 ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "SYSTEMD_PAGER": "cat"}
 
 
-def text_data(buf):
-    return {"text": buf[:LIMIT].decode("utf-8", "replace"), "truncated": len(buf) > LIMIT}
+def text_data(buf, limit=LIMIT):
+    return {"text": buf[:limit].decode("utf-8", "replace"), "truncated": len(buf) > limit}
 
 
-def read_file(path):
+def read_file(path, max_bytes=LIMIT):
     # Resolve every directory relative to its open parent, including the enrolled root.
     parts = path.split("/")[1:]
     if not path.startswith("/") or any(p in {"", ".", ".."} for p in parts):
@@ -42,18 +42,18 @@ def read_file(path):
         with os.fdopen(fd, "rb") as f:
             if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
                 raise ValueError("regular files only")
-            return text_data(f.read(LIMIT + 1))
+            return text_data(f.read(max_bytes + 1), max_bytes)
     finally:
         os.close(parent)
 
 
-def systemd(op, unit):
+def systemd(op, unit, entries=100):
     if not os.path.isdir("/run/systemd/system"):
         sys.exit(69)
     if op == "service_status":
         cmd = ["systemctl", "--no-pager", "show", "--property=LoadState,ActiveState", "--", unit]
     else:
-        cmd = ["journalctl", "--no-pager", "--quiet", "-n", "100", "--unit=" + unit]
+        cmd = ["journalctl", "--no-pager", "--quiet", "-n", str(entries), "--unit=" + unit]
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=ENV) as p:
         assert p.stdout is not None
         buf = p.stdout.read(LIMIT + 1)
@@ -71,12 +71,12 @@ def main():
     req = json.load(sys.stdin)
     op, args = req["operation"], req["args"]
     if op == "read_file":
-        data = read_file(args["path"])
+        data = read_file(args["path"], args.get("max_bytes", LIMIT))
     elif op == "disk_usage":
         fs = os.statvfs("/")
         data = {"total_bytes": fs.f_blocks * fs.f_frsize, "available_bytes": fs.f_bavail * fs.f_frsize}
     elif op in {"recent_logs", "service_status"}:
-        data = systemd(op, args["unit"])
+        data = systemd(op, args["unit"], args.get("entries", 100))
     else:
         sys.exit(65)
     print(json.dumps(data))

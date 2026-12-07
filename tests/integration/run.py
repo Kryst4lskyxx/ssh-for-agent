@@ -106,6 +106,8 @@ def check_on_demand(host):
         for target, extra in [("stage", []), ("remote@127.0.0.1", ["--identity", "~/.ssh/id_ed25519", "--port", "2222"])]:
             read = invoke("request", target, "read_file", '{"path":"/home/remote/work/log"}', *extra)
             assert read.get("data", {}).get("text") == "hello\n", read
+            excerpt = invoke("request", target, "read_file", '{"path":"/home/remote/work/log","max_bytes":2}', *extra)
+            assert excerpt.get("data") == {"text": "he", "truncated": True}, excerpt
         restricted = invoke("request", "stage", "read_file", '{"path":"/etc/shadow"}')
         assert restricted["error"]["code"] == "outside_read_scope", restricted
         out = marker.with_name("on-demand")
