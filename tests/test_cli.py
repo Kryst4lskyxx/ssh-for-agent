@@ -38,3 +38,16 @@ class AgentCLI(unittest.TestCase):
                      ["request", "web", "disk_usage", "{}", "--id", "bad"]]:
             result = client(*args, socket_path="/absent")
             self.assertEqual(result["status"], "failed")
+
+    def test_interrupt_after_submission_preserves_the_request_id(self):
+        from unittest.mock import patch
+        from ssh_for_agent.client import invoke
+
+        with patch.dict(os.environ, SSH_FOR_AGENT_SOCKET="/fixture"), patch("socket.socket") as factory:
+            connection = factory.return_value.__enter__.return_value
+            connection.makefile.side_effect = KeyboardInterrupt()
+            answer = invoke(["request", "web", "restart_service", '{"unit":"app.service"}'])
+            submitted = json.loads(connection.sendall.call_args.args[0])
+        self.assertEqual(answer["next_action"], "query_status")
+        self.assertEqual(answer["request_id"], submitted["id"])
+        self.assertEqual(answer["error"]["code"], "client_interrupted")

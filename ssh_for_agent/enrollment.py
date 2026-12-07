@@ -83,7 +83,7 @@ def resolve_target(opts):
     identities = []
     for candidate in candidates:
         path = Path(candidate).expanduser()
-        if not path.is_absolute() or not path.is_file():
+        if not path.is_file():
             continue
         path = path.resolve(strict=True)
         trusted_chain(path)

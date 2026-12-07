@@ -43,10 +43,19 @@ def invoke(argv):
             if answer["request_id"] != req["id"]:
                 raise Problem("unexpected_response_id")
             return answer
+    except KeyboardInterrupt:
+        if connected:
+            return result(req, "outcome_unknown", "query_status", "client_interrupted")
+        return result(req, "failed", "stop", "client_interrupted")
     except (OSError, ValueError, ValidationError, RecursionError) as exc:
         if connected:
             return result(req, "outcome_unknown", "query_status", "executor_reply_lost")
-        code = str(exc) if isinstance(exc, Problem) else "executor_unavailable" if isinstance(exc, OSError) else "invalid_request"
+        if isinstance(exc, Problem):
+            code = str(exc)
+        elif isinstance(exc, OSError):
+            code = "executor_unavailable"
+        else:
+            code = "invalid_request"
         return result(req, "failed", "stop", code)
 
 

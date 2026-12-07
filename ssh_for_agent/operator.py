@@ -12,7 +12,7 @@ from .enrollment import resolve_target
 from .executor import Executor
 from .protocol import Problem
 from .server import serve
-from .transport import ssh_execute
+from .transport import ssh_execute, verify_target
 
 
 def decide(executor, rid):
@@ -26,7 +26,7 @@ def decide(executor, rid):
         choice = keyboard.readline().rstrip("\n")
     if choice not in {"approve " + rid, "deny " + rid}:
         raise Problem("decision_cancelled")
-    return executor.decide(rid, choice.startswith("approve "))
+    return executor.decide(review, choice.startswith("approve "))
 
 
 def main():
@@ -53,9 +53,11 @@ def main():
         executor = Executor(args.state, ssh_execute)
         if args.action == "enroll":
             target = resolve_target(args)
+            verify_target(target)
             executor.enroll(target)
             print(json.dumps({"target": target.name, "host": target.host, "user": target.user,
-                              "port": target.port, "host_key": target.fingerprint()}))
+                              "port": target.port, "host_key": target.fingerprint(),
+                              "roots": target.roots, "services": target.services}))
         elif args.action == "serve":
             asyncio.run(serve(executor, args.socket, pwd.getpwnam(args.agent_user).pw_uid))
         else:

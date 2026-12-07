@@ -9,7 +9,6 @@ VALIDATOR = Draft202012Validator(json.loads(Path(__file__).with_name("result.sch
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 REQUEST_ID = re.compile(r"[0-9a-f]{32}")
 READS = {"read_file", "disk_usage", "service_status", "recent_logs"}
-CHANGES = {"run_command", "restart_service"}
 REQUEST_LIMIT = 32 * 1024
 RESPONSE_LIMIT = 512 * 1024
 

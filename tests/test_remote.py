@@ -30,3 +30,18 @@ class ScopedRead(unittest.TestCase):
             self.assertNotEqual(inspect("read_file", {"path": str(root / "link/log")}).returncode, 0)
             os.mkfifo(root / "pipe")
             self.assertNotEqual(inspect("read_file", {"path": str(root / "pipe")}).returncode, 0)
+
+    def test_missing_journal_client_reports_unsupported_operation(self):
+        from unittest.mock import patch
+        from ssh_for_agent.executor import Executor
+        from ssh_for_agent.enrollment import Target
+        from ssh_for_agent.transport import ssh_execute
+        from uuid import uuid4
+
+        with tempfile.TemporaryDirectory() as tmp:
+            broker = Executor(Path(tmp), ssh_execute)
+            broker.enroll(Target("web", "localhost", "ops", 22, [], "", [], ["app.service"]))
+            with patch("ssh_for_agent.transport.run_ssh", return_value=((b"", False), (b"", False), 66)):
+                reply = broker.handle({"kind": "request", "id": uuid4().hex, "target": "web",
+                                       "operation": "recent_logs", "args": {"unit": "app.service"}})
+        self.assertEqual(reply["error"]["code"], "unsupported_operation")

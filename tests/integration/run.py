@@ -82,10 +82,12 @@ def main():
     try:
         for name, source in [("alias", ["--alias", "stage"]),
                              ("direct", ["--destination", "remote@127.0.0.1", "--port", "2222", "--identity", str(key)])]:
-            run_as("operator", *op_cmd, "enroll", name, *source, "--root", "/home/remote/work",
-                   "--service", "example.service", "--host-key", host.with_suffix(".pub").read_text())
-        run_as("operator", *op_cmd, "enroll", "wrong-pin", "--alias", "stage",
-               "--host-key", key.with_suffix(".pub").read_text())
+            receipt = run_as("operator", *op_cmd, "enroll", name, *source, "--root", "/home/remote/work",
+                             "--service", "example.service", "--host-key", host.with_suffix(".pub").read_text())
+            assert json.loads(receipt.stdout)["roots"] == ["/home/remote/work"]
+        rejected = run_as("operator", *op_cmd, "enroll", "wrong-pin", "--alias", "stage",
+                          "--host-key", key.with_suffix(".pub").read_text(), check=False)
+        assert rejected.returncode and "enrollment_verification_failed" in rejected.stderr
         broker = subprocess.Popen([*op_cmd, "serve", "--socket", str(sock), "--agent-user", "agent"],
                                   **user_options("operator"))
         try:
@@ -101,7 +103,7 @@ def main():
             disk = agent("request", "direct", "disk_usage", "{}")
             assert disk["data"]["total_bytes"] >= disk["data"]["available_bytes"] > 0, disk
             refused = agent("request", "wrong-pin", "disk_usage", "{}")
-            assert refused["status"] == "failed" and "data" not in refused, refused
+            assert refused["error"]["code"] == "unknown_target", refused
             blocked = agent("request", "alias", "read_file", '{"path":"/etc/passwd"}')
             assert blocked["error"]["code"] == "outside_read_scope", blocked
             unsupported = agent("request", "alias", "service_status", '{"unit":"example.service"}')

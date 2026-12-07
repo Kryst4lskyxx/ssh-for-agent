@@ -46,6 +46,30 @@ async def run_bounded(argv, payload, limit):
         raise Problem("execution_timeout") from None
 
 
+def run_ssh(profile, remote, payload, limit):
+    # mkstemp creates an owner-only file. Its unambiguous path is independent of alias/config expansion.
+    with tempfile.NamedTemporaryFile(dir="/tmp", prefix="safe-ssh-host-") as known:
+        known.write(("enrolled " + profile.host_key + "\n").encode())
+        known.flush()
+        argv = ["/usr/bin/ssh", "-F", "/dev/null", "-T", "-a", "-x",
+                "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "IdentityFile=none",
+                "-o", "StrictHostKeyChecking=yes",
+                "-o", "HostKeyAlias=enrolled", "-o", "UserKnownHostsFile=" + known.name,
+                "-o", "GlobalKnownHostsFile=/dev/null", "-o", "UpdateHostKeys=no", "-o", "CheckHostIP=no",
+                "-o", "ClearAllForwardings=yes", "-o", "ControlMaster=no", "-o", "ControlPath=none",
+                "-o", "PreferredAuthentications=publickey", "-o", "ConnectTimeout=8", "-o", "EscapeChar=none"]
+        for identity in profile.identities:
+            argv.extend(["-i", identity])
+        argv.extend(["-p", str(profile.port), "-l", profile.user, "--", profile.host, remote])
+        return asyncio.run(run_bounded(argv, payload, limit))
+
+
+def verify_target(profile):
+    _, _, code = run_ssh(profile, ":", b"", 1024)
+    if code:
+        raise Problem("enrollment_verification_failed")
+
+
 def ssh_execute(profile, request):
     op, args = request["operation"], request["args"]
     if op in READS:
@@ -58,25 +82,12 @@ def ssh_execute(profile, request):
         remote, payload, limit = "exec /bin/sh -s", args["command"].encode("utf-8"), TEXT_LIMIT
     else:
         raise Problem("unknown_operation")
-    # mkstemp creates an owner-only file. Its unambiguous path is independent of alias/config expansion.
-    with tempfile.NamedTemporaryFile(dir="/tmp", prefix="safe-ssh-host-") as known:
-        known.write(("enrolled " + profile.host_key + "\n").encode())
-        known.flush()
-        argv = ["/usr/bin/ssh", "-F", "/dev/null", "-T", "-a", "-x",
-                "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=yes",
-                "-o", "HostKeyAlias=enrolled", "-o", "UserKnownHostsFile=" + known.name,
-                "-o", "GlobalKnownHostsFile=/dev/null", "-o", "UpdateHostKeys=no", "-o", "CheckHostIP=no",
-                "-o", "ClearAllForwardings=yes", "-o", "ControlMaster=no", "-o", "ControlPath=none",
-                "-o", "PreferredAuthentications=publickey", "-o", "ConnectTimeout=8", "-o", "EscapeChar=none"]
-        for identity in profile.identities:
-            argv.extend(["-i", identity])
-        argv.extend(["-p", str(profile.port), "-l", profile.user, "--", profile.host, remote])
-        out, err, code = asyncio.run(run_bounded(argv, payload, limit))
+    out, err, code = run_ssh(profile, remote, payload, limit)
     if code == 255 or code < 0:
         raise Problem("ssh_disconnected")
     if code == 69 and op != "run_command":
         raise Problem("unsupported_operation")
-    if code in {126, 127} and op in READS:
+    if (code in {126, 127} and op in READS) or (code == 66 and op in {"recent_logs", "service_status"}):
         raise Problem("unsupported_operation")
     if op in READS:
         if code:

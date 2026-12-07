@@ -2,16 +2,24 @@ import json
 import sqlite3
 import time
 from contextlib import closing, contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
+from uuid import uuid4
 
 from jsonschema.exceptions import ValidationError
 
 from .enrollment import Target, clean_path, private_dir
-from .protocol import CHANGES, NAME, READS, REQUEST_ID, CommandFailed, Problem, result, valid
+from .protocol import NAME, READS, REQUEST_ID, CommandFailed, Problem, result, valid
 
 APPROVAL_SECONDS = 300
 HISTORY_SECONDS = 24 * 60 * 60
 MAX_REQUESTS = 4096
+
+
+@dataclass
+class StoredRequest:
+    request: dict
+    answer: dict
+    generation: str
 
 
 def check_args(target, operation, args):
@@ -42,7 +50,11 @@ class Executor:
             db.execute("CREATE TABLE IF NOT EXISTS targets(name TEXT PRIMARY KEY, profile TEXT NOT NULL)")
             db.execute("""CREATE TABLE IF NOT EXISTS requests(
                 id TEXT PRIMARY KEY, request TEXT NOT NULL, answer TEXT NOT NULL,
-                created INTEGER NOT NULL)""")
+                created INTEGER NOT NULL, generation TEXT NOT NULL)""")
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(requests)")}
+            if "generation" not in columns:
+                db.execute("ALTER TABLE requests ADD COLUMN generation TEXT NOT NULL DEFAULT ''")
+                db.execute("UPDATE requests SET generation=lower(hex(randomblob(16)))")
 
     @contextmanager
     def database(self):
@@ -67,18 +79,19 @@ class Executor:
         return Target(**json.loads(row[0]))
 
     @staticmethod
-    def save(db, answer):
-        db.execute("UPDATE requests SET answer=? WHERE id=?", (json.dumps(answer), answer["request_id"]))
+    def save(db, answer, generation):
+        db.execute("UPDATE requests SET answer=? WHERE id=? AND generation=?",
+                   (json.dumps(answer), answer["request_id"], generation))
 
     def lookup(self, db, rid):
-        row = db.execute("SELECT request,answer FROM requests WHERE id=?", (rid,)).fetchone()
+        row = db.execute("SELECT request,answer,generation FROM requests WHERE id=?", (rid,)).fetchone()
         if not row:
             raise Problem("unknown_request")
-        req, answer = map(json.loads, row)
+        req, answer = json.loads(row["request"]), json.loads(row["answer"])
         if answer["status"] == "approval_required" and time.time() >= answer["expires_at"]:
             answer = result(req, "expired", "stop", "approval_expired")
-            self.save(db, answer)
-        return req, answer
+            self.save(db, answer, row["generation"])
+        return StoredRequest(req, answer, row["generation"])
 
     def handle(self, req):
         try:
@@ -86,15 +99,15 @@ class Executor:
                 raise Problem("invalid_request_id")
             with self.database() as db:
                 if req.get("kind") == "status" and set(req) == {"id", "kind"}:
-                    return self.lookup(db, req["id"])[1]
+                    return self.lookup(db, req["id"]).answer
                 if (set(req) != {"kind", "id", "operation", "target", "args"} or req["kind"] != "request"
                         or not valid(NAME, req["target"]) or not valid(NAME, req["operation"])):
                     raise Problem("invalid_request")
                 if db.execute("SELECT 1 FROM requests WHERE id=?", (req["id"],)).fetchone():
-                    original, answer = self.lookup(db, req["id"])
-                    if original != req:
+                    stored = self.lookup(db, req["id"])
+                    if stored.request != req:
                         raise Problem("request_id_conflict")
-                    return answer
+                    return stored.answer
                 target = self.target(db, req["target"])
                 check_args(target, req["operation"], req["args"])
                 now = int(time.time())
@@ -106,38 +119,45 @@ class Executor:
                 else:
                     answer = result(req, "approval_required", "await_human",
                                     expires_at=now + APPROVAL_SECONDS)
-                db.execute("INSERT INTO requests VALUES (?,?,?,?)",
-                           (req["id"], json.dumps(req), json.dumps(answer), now))
+                generation = uuid4().hex
+                db.execute("INSERT INTO requests(id,request,answer,created,generation) VALUES (?,?,?,?,?)",
+                           (req["id"], json.dumps(req), json.dumps(answer), now, generation))
             if answer["status"] == "approval_required":
                 return answer
-            return self.execute(target, req)
+            return self.execute(target, req, generation)
         except Problem as exc:
             return result(req, "failed", "stop", str(exc))
 
     def review(self, rid):
         with self.database() as db:
-            req, answer = self.lookup(db, rid)
+            stored = self.lookup(db, rid)
+            req, answer = stored.request, stored.answer
             profile = self.target(db, req["target"])
-        return {"request_id": rid, "target": profile.name, "host": profile.host, "user": profile.user,
+        return {"request_id": rid, "generation": stored.generation,
+                "target": profile.name, "host": profile.host, "user": profile.user,
                 "port": profile.port, "host_key": profile.fingerprint(), "operation": req["operation"],
                 "args": req["args"], "status": answer["status"], "expires_at": answer.get("expires_at")}
 
-    def decide(self, rid, approve):
+    def decide(self, review, approve):
         with self.database() as db:
-            req, answer = self.lookup(db, rid)
+            stored = self.lookup(db, review["request_id"])
+            if stored.generation != review["generation"]:
+                raise Problem("stale_review")
+            req, answer = stored.request, stored.answer
             if answer["status"] != "approval_required":
                 return answer
             if not approve:
                 answer = result(req, "denied", "stop", "human_denied")
-                self.save(db, answer)
+                self.save(db, answer, stored.generation)
                 return answer
             target = self.target(db, req["target"])
             # Commit the claim before dispatch. A crash can never make this approval reusable.
-            self.save(db, result(req, "outcome_unknown", "inspect_before_retry", "execution_started"))
-        return self.execute(target, req)
+            self.save(db, result(req, "outcome_unknown", "inspect_before_retry", "execution_started"),
+                      stored.generation)
+        return self.execute(target, req, stored.generation)
 
-    def execute(self, target, req):
-        change = req["operation"] in CHANGES
+    def execute(self, target, req, generation):
+        change = req["operation"] not in READS
         try:
             data = self.transport(target, req)
             answer = result(req, "succeeded", "done", data=data)
@@ -146,11 +166,16 @@ class Executor:
         except Problem as exc:
             code = str(exc)
             uncertain = change and code in {"ssh_disconnected", "execution_timeout", "invalid_remote_reply"}
-            action = "inspect_before_retry" if change else "retry_read" if code in {"ssh_disconnected", "execution_timeout"} else "stop"
+            if change:
+                action = "inspect_before_retry"
+            elif code in {"ssh_disconnected", "execution_timeout"}:
+                action = "retry_read"
+            else:
+                action = "stop"
             answer = result(req, "outcome_unknown" if uncertain else "failed", action, code)
         except (OSError, ValueError, ValidationError, RecursionError):
             answer = result(req, "outcome_unknown" if change else "failed",
                             "inspect_before_retry" if change else "stop", "invalid_remote_reply")
         with self.database() as db:
-            self.save(db, answer)
+            self.save(db, answer, generation)
         return answer

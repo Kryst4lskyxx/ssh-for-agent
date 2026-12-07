@@ -32,9 +32,9 @@ class ApprovalFlow(unittest.TestCase):
         details = self.executor.review(self.req["id"])
         self.assertEqual(details["args"], {"command": "echo ok"})
         self.assertEqual(details["host"], "web.example")
-        approved = self.executor.decide(self.req["id"], True)
+        approved = self.executor.decide(details, True)
         self.assertEqual(approved["status"], "succeeded")
-        self.assertEqual(self.executor.decide(self.req["id"], True), approved)
+        self.assertEqual(self.executor.decide(self.executor.review(self.req["id"]), True), approved)
         self.assertEqual(self.executor.handle(self.req), approved)
         self.assertEqual(len(self.calls), 1)
 
@@ -42,7 +42,7 @@ class ApprovalFlow(unittest.TestCase):
         from concurrent.futures import ThreadPoolExecutor
         self.executor.handle(self.req)
         with ThreadPoolExecutor(max_workers=4) as pool:
-            list(pool.map(lambda _: self.executor.decide(self.req["id"], True), range(4)))
+            list(pool.map(lambda _: self.executor.decide(self.executor.review(self.req["id"]), True), range(4)))
         reopened = Executor(self.state, self.executor.transport)
         self.assertEqual(reopened.handle(self.req)["status"], "succeeded")
         self.assertEqual(len(self.calls), 1)
@@ -52,12 +52,12 @@ class ApprovalFlow(unittest.TestCase):
         self.executor.handle(self.req)
         self.assertEqual(self.executor.handle({**self.req, "args": {"command": "echo changed"}})["error"]["code"],
                          "request_id_conflict")
-        self.assertEqual(self.executor.decide(self.req["id"], False)["status"], "denied")
-        self.assertEqual(self.executor.decide(self.req["id"], True)["status"], "denied")
+        self.assertEqual(self.executor.decide(self.executor.review(self.req["id"]), False)["status"], "denied")
+        self.assertEqual(self.executor.decide(self.executor.review(self.req["id"]), True)["status"], "denied")
         second = {**self.req, "id": uuid4().hex}
         pending = self.executor.handle(second)
         with patch("time.time", return_value=pending["expires_at"]):
-            self.assertEqual(self.executor.decide(second["id"], True)["status"], "expired")
+            self.assertEqual(self.executor.decide(self.executor.review(second["id"]), True)["status"], "expired")
         self.assertEqual(self.calls, [])
 
     def test_agent_cannot_approve_or_change_read_policy(self):
@@ -79,6 +79,41 @@ class ApprovalFlow(unittest.TestCase):
 
         broker = Executor(self.state, disconnect)
         broker.handle(self.req)
-        reply = broker.decide(self.req["id"], True)
+        reply = broker.decide(broker.review(self.req["id"]), True)
         self.assertEqual((reply["status"], reply["next_action"]), ("outcome_unknown", "inspect_before_retry"))
         self.assertEqual(broker.handle({"kind": "status", "id": self.req["id"]}), reply)
+
+    def test_old_terminal_review_cannot_decide_a_new_request_with_reused_id(self):
+        from unittest.mock import patch
+        from ssh_for_agent.protocol import Problem
+
+        self.executor.handle(self.req)
+        reviewed = self.executor.review(self.req["id"])
+        with patch("time.time", return_value=reviewed["expires_at"] + 86400):
+            self.executor.handle({**self.req, "id": uuid4().hex})
+            self.executor.handle({**self.req, "args": {"command": "echo new"}})
+            with self.assertRaisesRegex(Problem, "stale_review"):
+                self.executor.decide(reviewed, True)
+            self.assertEqual(self.executor.handle({"id": self.req["id"], "kind": "status"})["status"],
+                             "approval_required")
+        self.assertEqual(self.calls, [])
+
+    def test_existing_history_survives_request_generation_upgrade(self):
+        import json
+        import sqlite3
+        from contextlib import closing
+
+        pending = self.executor.handle(self.req)
+        old_state = self.state / "existing"
+        old_state.mkdir(mode=0o700)
+        with closing(sqlite3.connect(old_state / "executor.sqlite")) as db, db:
+            db.execute("CREATE TABLE requests(id TEXT PRIMARY KEY, request TEXT, answer TEXT, created INTEGER)")
+            db.execute("INSERT INTO requests VALUES (?,?,?,?)",
+                       (self.req["id"], json.dumps(self.req), json.dumps(pending), pending["expires_at"] - 300))
+        upgraded = Executor(old_state, self.executor.transport)
+        upgraded.enroll(self.target)
+        self.assertEqual(upgraded.handle({"kind": "status", "id": self.req["id"]}), pending)
+        review = upgraded.review(self.req["id"])
+        reopened = Executor(old_state, self.executor.transport)
+        self.assertEqual(reopened.decide(review, True)["status"], "succeeded")
+        self.assertEqual(len(self.calls), 1)
